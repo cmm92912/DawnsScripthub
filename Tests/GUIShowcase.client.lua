@@ -1,356 +1,170 @@
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local GUI = require(ReplicatedStorage.Libraries.GUI)
-
-local screen = GUI.CreateScreen({
-    Name = "DawnGUIShowcase",
-    ResetOnSpawn = false,
-    DisplayOrder = 100,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-})
-
-local window = GUI.CreateWindow(screen, {
-    Title = "Dawn GUI | Component Showcase",
-
-    Size = UDim2.fromOffset(640, 460),
-
-    Centered = true,
-
-    Draggable = true,
-    Resizable = true,
-    Minimizable = true,
-    Maximizable = true,
-    Closable = true,
-
-    MinSize = Vector2.new(440, 320),
-
-    Layout = "None"
-})
-
-local content = window:GetContent()
-
-local tabs = GUI.CreateTabPanel(content, {
-    Size = UDim2.fromScale(1, 1),
-
-    TabWidth = 100,
-
-    Tabs = {
-        {
-            Id = "General",
-            Text = "General",
-            Scrollable = true
-        },
-        {
-            Id = "Inputs",
-            Text = "Inputs",
-            Scrollable = true
-        },
-        {
-            Id = "Appearance",
-            Text = "Appearance",
-            Scrollable = true
-        },
-        {
-            Id = "Containers",
-            Text = "Containers",
-            Scrollable = true
-        },
-        {
-            Id = "Popups",
-            Text = "Popups",
-            Scrollable = true
-        },
-        {
-            Id = "Windows",
-            Text = "Windows",
-            Scrollable = true
-        }
-    }
-})
-
-local function add(container, constructor, options)
-    local widget = constructor(
-        container:GetInstance(),
-        options or {}
-    )
-
-    container:Add(widget)
-
-    return widget
-end
-
-local function label(container, text, color)
-    return add(container, GUI.CreateLabel, {
-        Text = text,
-
-        Size = UDim2.new(1, 0, 0, 28),
-
-        TextColor = color
-            or Color3.fromRGB(165, 165, 180)
+local function Showcase(GUI)
+    local screen = GUI.CreateScreen({
+        Name = "DawnGUIShowcase",
+        ResetOnSpawn = false
     })
-end
 
-local function heading(container, text)
-    return add(container, GUI.CreateLabel, {
-        Text = text,
-
-        Size = UDim2.new(1, 0, 0, 32),
-
-        TextSize = 18,
-        Font = Enum.Font.GothamBold,
-
-        TextColor = Color3.fromRGB(240, 240, 245)
+    local window = GUI.CreateWindow(screen, {
+        Title = "Dawn GUI - Showcase",
+        Size = UDim2.fromOffset(720, 480),
+        Centered = true,
+        Draggable = true,
+        Resizable = true
     })
-end
 
-local function button(container, text, callback)
-    return add(container, GUI.CreateButton, {
-        Text = text,
+    local content = window:GetContent()
 
-        Size = UDim2.new(1, 0, 0, 32),
-
-        OnClick = callback
+    local sidebar = GUI.CreateBox(content, {
+        Size = UDim2.new(0, 160, 1, 0),
+        BackgroundColor3 = Color3.fromRGB(30, 30, 36),
+        BorderSizePixel = 0
     })
-end
 
-local function spacer(container)
-    return add(container, GUI.CreateLabel, {
-        Text = "",
-        Size = UDim2.new(1, 0, 0, 10)
+    local navigation = GUI.CreateScroll(sidebar, {
+        Size = UDim2.new(1, 0, 1, -48),
+        BackgroundTransparency = 1,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 4
     })
-end
 
-local function buildTab(id, callback)
-    local container = tabs:GetTab(id)
+    GUI.Layout.Vertical(navigation, {
+        Spacing = 6
+    })
 
-    local success, message = xpcall(function()
-        callback(container)
-    end, debug.traceback)
+    GUI.Layout.Padding(navigation, 8)
 
-    if not success then
-        warn("[DawnGUI][" .. id .. "]", message)
+    local main = GUI.CreateBox(content, {
+        Position = UDim2.fromOffset(168, 0),
+        Size = UDim2.new(1, -168, 1, 0),
+        BackgroundTransparency = 1
+    })
 
-        label(
-            container,
-            "Tab encountered an error. Check Output.",
-            Color3.fromRGB(248, 113, 113)
-        )
+    local pages = {}
+    local navigationButtons = {}
+
+    local function SelectTab(name)
+        for pageName, page in pairs(pages) do
+            page.Visible = pageName == name
+        end
+
+        for buttonName, button in pairs(navigationButtons) do
+            button:SetBackgroundColor(
+                buttonName == name
+                    and Color3.fromRGB(75, 85, 160)
+                    or Color3.fromRGB(42, 42, 50)
+            )
+        end
     end
-end
 
--- GENERAL
+    local function CreateTab(name)
+        local page = GUI.CreateScroll(main, {
+            Name = name,
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            CanvasSize = UDim2.new(),
+            ScrollBarThickness = 4,
+            Visible = false
+        })
 
-buildTab("General", function(page)
-    heading(page, "Buttons")
+        GUI.Layout.Vertical(page, {
+            Spacing = 10
+        })
 
-    local clicks = 0
+        GUI.Layout.Padding(page, 12)
 
-    local clickStatus = label(page, "Clicks: 0")
+        pages[name] = page
 
-    button(page, "Click me", function()
-        clicks += 1
+        navigationButtons[name] = GUI.CreateButton(
+            navigation,
+            {
+                Text = name,
+                Size = UDim2.new(1, -16, 0, 34),
 
-        clickStatus:SetText(
-            "Clicks: " .. clicks
+                OnClick = function()
+                    SelectTab(name)
+                end
+            }
         )
-    end)
 
-    button(page, "Reset counter", function()
-        clicks = 0
+        GUI.CreateLabel(page, {
+            Text = name,
+            TextSize = 22,
+            Size = UDim2.new(1, 0, 0, 36)
+        })
 
-        clickStatus:SetText("Clicks: 0")
-    end)
+        return page
+    end
 
-    add(page, GUI.CreateButton, {
-        Text = "Disabled button",
-        Enabled = false
+    -- Buttons
+
+    local buttons = CreateTab("Buttons")
+
+    local status = GUI.CreateLabel(buttons, {
+        Text = "Last action: None"
     })
 
-    spacer(page)
+    GUI.CreateButton(buttons, {
+        Text = "Click me",
 
-    heading(page, "Checkboxes")
+        OnClick = function()
+            status:SetText("Last action: Button clicked")
+        end
+    })
 
-    local checkboxStatus = label(
-        page,
-        "Checkbox: false"
-    )
+    GUI.CreateButton(buttons, {
+        Text = "Right-click me",
 
-    add(page, GUI.CreateCheckbox, {
+        OnRightClick = function()
+            status:SetText("Last action: Right-click")
+        end
+    })
+
+    GUI.CreateCheckbox(buttons, {
         Text = "Example checkbox",
-        Checked = false,
-
-        OnChanged = function(value)
-            checkboxStatus:SetText(
-                "Checkbox: " .. tostring(value)
-            )
-        end
+        Checked = false
     })
 
-    add(page, GUI.CreateCheckbox, {
-        Text = "Checked by default",
-        Checked = true
-    })
-
-    add(page, GUI.CreateCheckbox, {
-        Text = "Disabled checkbox",
-        Enabled = false
-    })
-
-    spacer(page)
-
-    heading(page, "Switches")
-
-    local switchStatus = label(
-        page,
-        "Switch: false"
-    )
-
-    add(page, GUI.CreateSwitch, {
+    GUI.CreateSwitch(buttons, {
         Text = "Example switch",
-        Value = false,
-
-        OnChanged = function(value)
-            switchStatus:SetText(
-                "Switch: " .. tostring(value)
-            )
-        end
-    })
-
-    add(page, GUI.CreateSwitch, {
-        Text = "Enabled by default",
         Value = true
     })
 
-    add(page, GUI.CreateSwitch, {
-        Text = "Disabled switch",
-        Enabled = false
-    })
+    -- Inputs
 
-    spacer(page)
+    local inputs = CreateTab("Inputs")
 
-    heading(page, "Labels")
-
-    label(page, "Standard label")
-
-    label(
-        page,
-        "Colored label",
-        Color3.fromRGB(110, 125, 255)
-    )
-
-    add(page, GUI.CreateLabel, {
-        Text = "<b>Bold</b>, <i>italic</i>, and rich text",
-
-        RichText = true,
-
-        Size = UDim2.new(1, 0, 0, 32)
-    })
-end)
-
--- INPUTS
-
-buildTab("Inputs", function(page)
-    heading(page, "Text field")
-
-    local textStatus = label(page, "Value: ")
-
-    add(page, GUI.CreateTextField, {
+    GUI.CreateTextField(inputs, {
         Placeholder = "Enter some text...",
-
-        MaxLength = 64,
-
-        Size = UDim2.new(1, 0, 0, 32),
-
-        OnChanged = function(value)
-            textStatus:SetText(
-                "Value: " .. value
-            )
-        end
+        MaxLength = 100
     })
 
-    spacer(page)
-
-    heading(page, "Number field")
-
-    local numberStatus = label(page, "Value: 10")
-
-    add(page, GUI.CreateNumberField, {
+    GUI.CreateNumberField(inputs, {
         Value = 10,
-
         Min = -100,
         Max = 100,
-
-        Step = 0.5,
-        Precision = 2,
-
-        OnChanged = function(value)
-            numberStatus:SetText(
-                "Value: " .. tostring(value)
-            )
-        end
+        Step = 0.5
     })
 
-    spacer(page)
-
-    heading(page, "Sliders")
-
-    add(page, GUI.CreateSlider, {
-        Text = "Volume",
-
+    GUI.CreateSlider(inputs, {
+        Text = "Example slider",
         Min = 0,
         Max = 100,
-        Value = 50,
         Step = 1,
-
-        Suffix = "%",
-
-        Size = UDim2.new(1, 0, 0, 48)
+        Value = 50
     })
 
-    add(page, GUI.CreateSlider, {
-        Text = "Decimal value",
-
-        Min = 0,
-        Max = 1,
-        Value = 0.5,
-        Step = 0.05,
-
-        Size = UDim2.new(1, 0, 0, 48)
-    })
-
-    spacer(page)
-
-    heading(page, "Keybind selector")
-
-    local keyStatus = label(page, "Binding: K")
-
-    local keybind
-
-    keybind = add(page, GUI.CreateKeybindSelector, {
+    GUI.CreateKeybindSelector(inputs, {
         Text = "Example keybind",
-
-        Value = Enum.KeyCode.K,
-
-        OnChanged = function()
-            if keybind then
-                keyStatus:SetText(
-                    "Binding: "
-                        .. keybind:GetDisplayText()
-                )
-            end
-        end
+        Value = Enum.KeyCode.K
     })
 
-    spacer(page)
+    -- Selection
 
-    heading(page, "Dropdown")
+    local selection = CreateTab("Selection")
 
-    local dropdownStatus = label(
-        page,
-        "Selected: Medium"
-    )
-
-    add(page, GUI.CreateDropdown, {
+    GUI.CreateDropdown(selection, {
         Options = {
             "Low",
             "Medium",
@@ -358,169 +172,78 @@ buildTab("Inputs", function(page)
             "Ultra"
         },
 
-        Value = "Medium",
+        Value = "Medium"
+    })
 
-        OnChanged = function(value)
-            dropdownStatus:SetText(
-                "Selected: " .. tostring(value)
-            )
+    GUI.CreateColorPicker(selection, {
+        Text = "Example color",
+        Value = Color3.fromRGB(110, 125, 255)
+    })
+
+    -- Display
+
+    local display = CreateTab("Display")
+
+    GUI.CreateLabel(display, {
+        Text = "This is a normal text label."
+    })
+
+    GUI.CreateLabel(display, {
+        Text = "Colored text",
+        TextColor3 = Color3.fromRGB(110, 125, 255)
+    })
+
+    local progress = GUI.CreateProgressBar(display, {
+        Min = 0,
+        Max = 100,
+        Value = 35
+    })
+
+    GUI.CreateButton(display, {
+        Text = "Increase progress",
+
+        OnClick = function()
+            progress:Increment(10)
         end
     })
 
-    -- Reserve room for the expanded dropdown.
-    add(page, GUI.CreateLabel, {
-        Text = "",
+    GUI.CreateButton(display, {
+        Text = "Reset progress",
+
+        OnClick = function()
+            progress:Reset()
+        end
+    })
+
+    -- Containers
+
+    local containers = CreateTab("Containers")
+
+    local collapsible = GUI.CreateCollapsible(containers, {
+        Text = "Expandable section",
+        Expanded = true
+    })
+
+    collapsible:Add(GUI.CreateLabel(nil, {
+        Text = "Content inside a collapsible section."
+    }))
+
+    collapsible:Add(GUI.CreateButton(nil, {
+        Text = "Nested button"
+    }))
+
+    local scrollPanel = GUI.CreateScrollPanel(containers, {
         Size = UDim2.new(1, 0, 0, 160)
     })
-end)
 
--- APPEARANCE
-
-buildTab("Appearance", function(page)
-    heading(page, "Progress bar")
-
-    local progress = add(page, GUI.CreateProgressBar, {
-        Value = 35,
-
-        Min = 0,
-        Max = 100,
-
-        Size = UDim2.new(1, 0, 0, 24)
-    })
-
-    button(page, "Increase by 10%", function()
-        progress:Increment(10)
-    end)
-
-    button(page, "Decrease by 10%", function()
-        progress:Decrement(10)
-    end)
-
-    button(page, "Toggle indeterminate mode", function()
-        progress:SetIndeterminate(
-            not progress:IsIndeterminate()
-        )
-    end)
-
-    button(page, "Reset progress", function()
-        progress:SetIndeterminate(false)
-
-        progress:SetValue(35)
-    end)
-
-    spacer(page)
-
-    heading(page, "Tooltip")
-
-    local tooltipTarget = button(
-        page,
-        "Hover over this button",
-        function() end
-    )
-
-    GUI.CreateTooltip(tooltipTarget, {
-        Text = "This tooltip follows your cursor.",
-        Delay = 0.4,
-        FollowCursor = true
-    })
-
-    spacer(page)
-
-    heading(page, "Color picker")
-
-    local colorStatus = label(
-        page,
-        "Selected color"
-    )
-
-    local picker
-
-    picker = add(page, GUI.CreateColorPicker, {
-        Text = "Accent color",
-
-        Value = Color3.fromRGB(110, 125, 255),
-
-        OnChanged = function(value)
-            colorStatus:SetTextColor(value)
-
-            if picker then
-                colorStatus:SetText(
-                    "Color: " .. picker:GetHex()
-                )
-            end
-        end
-    })
-
-    add(page, GUI.CreateLabel, {
-        Text = "",
-        Size = UDim2.new(1, 0, 0, 240)
-    })
-end)
-
--- CONTAINERS
-
-buildTab("Containers", function(page)
-    heading(page, "Collapsible section")
-
-    local collapsible = add(
-        page,
-        GUI.CreateCollapsible,
-        {
-            Text = "Expandable settings",
-            Expanded = true
-        }
-    )
-
-    local nested = collapsible:GetContainer()
-
-    label(nested, "These controls retain their state.")
-
-    add(nested, GUI.CreateSwitch, {
-        Text = "Nested switch"
-    })
-
-    add(nested, GUI.CreateCheckbox, {
-        Text = "Nested checkbox"
-    })
-
-    add(nested, GUI.CreateSlider, {
-        Text = "Nested slider",
-
-        Min = 0,
-        Max = 100,
-        Value = 50
-    })
-
-    spacer(page)
-
-    heading(page, "Scroll panel")
-
-    local scroll = add(page, GUI.CreateScrollPanel, {
-        Size = UDim2.new(1, 0, 0, 160),
-        Layout = "Vertical"
-    })
-
-    for index = 1, 20 do
-        label(
-            scroll:GetContainer(),
-            "Scrollable item " .. index
-        )
+    for index = 1, 15 do
+        scrollPanel:Add(GUI.CreateLabel(nil, {
+            Text = "Scrollable item " .. index
+        }))
     end
 
-    button(page, "Scroll to top", function()
-        scroll:ScrollToTop()
-    end)
-
-    button(page, "Scroll to bottom", function()
-        scroll:ScrollToBottom()
-    end)
-
-    spacer(page)
-
-    heading(page, "Nested tabs")
-
-    local nestedTabs = add(page, GUI.CreateTabPanel, {
-        Size = UDim2.new(1, 0, 0, 150),
+    local tabPanel = GUI.CreateTabPanel(containers, {
+        Size = UDim2.new(1, 0, 0, 180),
 
         Tabs = {
             "First",
@@ -529,260 +252,108 @@ buildTab("Containers", function(page)
         }
     })
 
-    for _, id in ipairs({
-        "First",
-        "Second",
-        "Third"
-    }) do
-        local tab = nestedTabs:GetTab(id)
-
-        label(tab, id .. " tab content")
-
-        add(tab, GUI.CreateSwitch, {
-            Text = "Independent setting"
-        })
+    for _, name in ipairs({"First", "Second", "Third"}) do
+        tabPanel:AddToTab(name, GUI.CreateLabel(nil, {
+            Text = name .. " tab content"
+        }))
     end
-end)
 
--- POPUPS
+    -- Overlays
 
-buildTab("Popups", function(page)
-    heading(page, "Notifications")
+    local overlays = CreateTab("Overlays")
 
-    for _, notificationType in ipairs({
-        "Info",
-        "Success",
-        "Warning",
-        "Error"
-    }) do
-        local kind = notificationType
+    local tooltipButton = GUI.CreateButton(overlays, {
+        Text = "Hover over me"
+    })
 
-        button(page, "Send " .. kind, function()
+    GUI.CreateTooltip(tooltipButton:GetInstance(), {
+        Text = "This is a tooltip!",
+        FollowCursor = true,
+        Delay = 0.4
+    })
+
+    GUI.CreateButton(overlays, {
+        Text = "Show notification",
+
+        OnClick = function()
             GUI.Notify(screen, {
-                Title = kind,
-
-                Text = "Example " .. kind
-                    .. " notification.",
-
-                Type = kind,
-
+                Title = "Test notification",
+                Text = "Notifications are working!",
+                Type = "Success",
                 Duration = 5
             })
-        end)
-    end
+        end
+    })
 
-    button(page, "Persistent notification", function()
-        GUI.Notify(screen, {
-            Title = "Persistent",
+    GUI.CreateButton(overlays, {
+        Text = "Open dialog",
 
-            Text = "This notification stays until dismissed.",
+        OnClick = function()
+            GUI.Confirm(screen, {
+                Title = "Test dialog",
+                Text = "This is a confirmation dialog."
+            })
+        end
+    })
 
-            Duration = 0,
+    local contextButton = GUI.CreateButton(overlays, {
+        Text = "Right-click for menu"
+    })
 
-            Type = "Info"
-        })
-    end)
-
-    button(page, "Dismiss all notifications", function()
-        GUI.DismissNotifications(screen)
-    end)
-
-    spacer(page)
-
-    heading(page, "Dialogs")
-
-    local dialogStatus = label(
-        page,
-        "Result: None"
-    )
-
-    button(page, "Open alert", function()
-        GUI.Alert(screen, {
-            Title = "Example alert",
-
-            Text = "This is an alert dialog.",
-
-            DestroyOnClose = true
-        })
-    end)
-
-    button(page, "Open confirmation", function()
-        GUI.Confirm(screen, {
-            Title = "Confirmation",
-
-            Text = "Would you like to confirm this test?",
-
-            DestroyOnClose = true,
-
-            OnResult = function(value, reason)
-                dialogStatus:SetText(
-                    "Result: "
-                        .. tostring(value)
-                        .. " (" .. tostring(reason) .. ")"
-                )
-            end
-        })
-    end)
-
-    spacer(page)
-
-    heading(page, "Context menu")
-
-    local menuStatus = label(
-        page,
-        "Selected: None"
-    )
-
-    local target = button(
-        page,
-        "Right-click to open menu",
-        function() end
-    )
-
-    local menu = GUI.CreateContextMenu(target, {
+    GUI.CreateContextMenu(contextButton:GetInstance(), {
         Items = {
             {
-                Id = "Action1",
-                Text = "First action"
+                Id = "example",
+                Text = "Example action"
             },
             {
-                Id = "Action2",
-                Text = "Second action"
-            },
-            {
-                Id = "Disabled",
-                Text = "Disabled action",
-                Enabled = false
+                Id = "checked",
+                Type = "Checkbox",
+                Text = "Checkbox item",
+                Checked = true
             },
             {
                 Type = "Separator"
             },
             {
-                Id = "Checkable",
-                Type = "Checkbox",
-                Text = "Checkable option",
-                Checked = true,
-                CloseOnSelect = false
-            },
-            {
-                Id = "Submenu",
-                Type = "Submenu",
-                Text = "More options",
-
-                Items = {
-                    {
-                        Id = "Nested1",
-                        Text = "Nested action 1"
-                    },
-                    {
-                        Id = "Nested2",
-                        Text = "Nested action 2"
-                    }
-                }
+                Id = "disabled",
+                Text = "Disabled action",
+                Enabled = false
             }
-        },
-
-        OnItemSelected = function(id)
-            menuStatus:SetText(
-                "Selected: " .. id
-            )
-        end
+        }
     })
 
-    button(page, "Open context menu", function()
-        menu:OpenAtCursor()
-    end)
-end)
+    -- Settings window
 
--- WINDOWS
-
-buildTab("Windows", function(page)
-    heading(page, "Window management")
-
-    label(page, "Test independent windows and their controls.")
-
-    local testWindow = GUI.CreateWindow(screen, {
-        Title = "Secondary window",
-
-        Size = UDim2.fromOffset(320, 240),
-
+    local settings = GUI.CreateWindow(screen, {
+        Title = "Settings",
+        Size = UDim2.fromOffset(360, 260),
         Centered = true,
-
         Visible = false,
-
-        Draggable = true,
-        Resizable = true,
-        Minimizable = true,
-        Maximizable = true,
-        Closable = true
+        DestroyOnClose = false
     })
 
-    local secondary = testWindow:GetContainer()
+    settings:Add(GUI.CreateLabel(nil, {
+        Text = "Settings panel - demonstration only."
+    }))
 
-    label(secondary, "Independent window content")
+    GUI.CreateButton(sidebar, {
+        Text = "Settings",
+        Position = UDim2.new(0, 8, 1, -40),
+        Size = UDim2.new(1, -16, 0, 32),
 
-    add(secondary, GUI.CreateSwitch, {
-        Text = "Example setting"
-    })
-
-    button(secondary, "Close window", function()
-        testWindow:Hide()
-    end)
-
-    button(page, "Open secondary window", function()
-        testWindow:Show()
-        testWindow:Center()
-        testWindow:BringToFront()
-    end)
-
-    button(page, "Minimize secondary window", function()
-        testWindow:Minimize()
-    end)
-
-    button(page, "Maximize secondary window", function()
-        testWindow:Show()
-        testWindow:Maximize()
-    end)
-
-    button(page, "Restore secondary window", function()
-        testWindow:Restore()
-    end)
-
-    button(page, "Hide secondary window", function()
-        testWindow:Hide()
-    end)
-
-    spacer(page)
-
-    heading(page, "Animation settings")
-
-    add(page, GUI.CreateSwitch, {
-        Text = "Enable animations",
-
-        Value = GUI.AreAnimationsEnabled(),
-
-        OnChanged = function(value)
-            GUI.SetAnimationsEnabled(value)
+        OnClick = function()
+            settings:Show()
+            settings:Center()
+            settings:BringToFront()
         end
     })
 
-    add(page, GUI.CreateSlider, {
-        Text = "Animation speed",
+    -- Default tab
 
-        Min = 0.25,
-        Max = 3,
+    SelectTab("Buttons")
 
-        Step = 0.25,
-        Value = 1,
+    return screen
+end
 
-        OnChanged = function(value)
-            GUI.SetAnimationSpeed(value)
-        end
-    })
-end)
-
-tabs:SelectTab("General", true)
-
-window:Center()
-
-print("[DawnGUI] Showcase initialized")
+return Showcase
