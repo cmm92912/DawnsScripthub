@@ -1,36 +1,83 @@
-
 local GUI = {}
 
-local BASE_URL =
-    "https://raw.githubusercontent.com/cmm92912/DawnsScripthub/main/Libraries/GUI/"
+local Root = script
 
-local function loadModule(path)
-    local source = game:HttpGet(BASE_URL .. path)
-    local chunk, err = loadstring(source)
+local Systems = {
+    Component = require(Root.component),
+    Event = require(Root.event),
+    Cleanup = require(Root.cleanup),
+    Theme = require(Root.theme),
+    Animation = require(Root.animation),
+    Bounds = require(Root.bounds),
+    Scale = require(Root.scale),
+    Layout = require(Root.layout),
+    Container = require(Root.container),
+    Input = require(Root.input),
+    Clipping = require(Root.clipping),
+    State = require(Root.state),
+    Focus = require(Root.focus),
+    Screen = require(Root.screen),
+    Manager = require(Root.manager)
+}
 
-    if not chunk then
-        error("Dawn GUI: Failed to compile " .. path .. ": " .. tostring(err))
-    end
+local Renderer = require(Root.renderer)
 
-    return chunk()
+Renderer.Initialize(Systems)
+
+Systems.Renderer = Renderer
+
+for name, system in pairs(Systems) do
+    GUI[name] = system
 end
 
-local Renderer = loadModule("renderer.lua")
-local Button = loadModule("widgets/button.lua")
+GUI.Systems = table.freeze(Systems)
 
-GUI.Renderer = Renderer
+local Widgets = {
+    Button = require(Root.widgets.button)
+}
+
+GUI.Widgets = Widgets
 
 function GUI.CreateScreen(properties, parent)
     local screen = Renderer.Screen(properties)
 
-    screen.Parent = parent or game:GetService("Players").LocalPlayer
-        :WaitForChild("PlayerGui")
+    screen.Parent = parent
+        or game:GetService("Players").LocalPlayer
+            :WaitForChild("PlayerGui")
 
     return screen
 end
 
+function GUI.CreateManagedScreen(options)
+    return Renderer.CreateManagedScreen(options)
+end
+
+function GUI.CreateComponent(className, properties, parent)
+    return Renderer.CreateComponent(
+        className,
+        properties,
+        parent
+    )
+end
+
+function GUI.CreateContainer(parent, properties)
+    return Renderer.CreateContainer(parent, properties)
+end
+
+function GUI.CreateState(defaultValue, validator)
+    return Renderer.CreateState(defaultValue, validator)
+end
+
+function GUI.CreateEvent()
+    return Renderer.CreateEvent()
+end
+
+function GUI.CreateCleanup()
+    return Renderer.CreateCleanup()
+end
+
 function GUI.CreateButton(parent, options)
-    return Button.Create(Renderer, parent, options)
+    return Widgets.Button.Create(Renderer, parent, options)
 end
 
 function GUI.CreateBox(parent, properties)
@@ -45,8 +92,16 @@ function GUI.CreateText(parent, properties)
     return Renderer.Text(parent, properties)
 end
 
+function GUI.CreateTextBox(parent, properties)
+    return Renderer.TextBox(parent, properties)
+end
+
 function GUI.CreateScroll(parent, properties)
     return Renderer.Scroll(parent, properties)
+end
+
+function GUI.CreateCorner(parent, radius)
+    return Renderer.Corner(parent, radius)
 end
 
 function GUI.CreateStroke(parent, properties)
@@ -59,6 +114,39 @@ end
 
 function GUI.CreateListLayout(parent, properties)
     return Renderer.ListLayout(parent, properties)
+end
+
+function GUI.CreateGridLayout(parent, properties)
+    return Renderer.GridLayout(parent, properties)
+end
+
+function GUI.CreateGradient(parent, properties)
+    return Renderer.Gradient(parent, properties)
+end
+
+function GUI.Register(name, component, replace)
+    return Systems.Manager.Register(
+        name,
+        component,
+        replace
+    )
+end
+
+function GUI.Get(name)
+    return Systems.Manager.Get(name)
+end
+
+function GUI.Destroy(component)
+    if type(component) == "string" then
+        return Systems.Manager.Destroy(component)
+    end
+
+    Renderer.Destroy(component)
+end
+
+function GUI.DestroyAll()
+    Systems.Focus.Reset()
+    Systems.Manager.DestroyAll()
 end
 
 return GUI
