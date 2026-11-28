@@ -1,68 +1,78 @@
-local GUI = {}
+local function Initialize(Dependencies)
+    assert(type(Dependencies) == "table", "Expected dependency table")
 
-local Root = script
+    local GUI = {}
 
--- Infrastructure systems
+    local function GetDependency(name)
+        local dependency = Dependencies[name]
 
-local Systems = {
-    Component = require(Root.component),
-    Event = require(Root.event),
-    Cleanup = require(Root.cleanup),
-    Theme = require(Root.theme),
-    Animation = require(Root.animation),
-    Bounds = require(Root.bounds),
-    Scale = require(Root.scale),
-    Layout = require(Root.layout),
-    Container = require(Root.container),
-    Input = require(Root.input),
-    Clipping = require(Root.clipping),
-    State = require(Root.state),
-    Focus = require(Root.focus),
-    Screen = require(Root.screen),
-    Manager = require(Root.manager)
-}
+        assert(
+            type(dependency) == "table",
+            "Missing or invalid GUI dependency: " .. name
+        )
 
--- Renderer initialization
+        return dependency
+    end
 
-local Renderer = require(Root.renderer)
+    -- Infrastructure systems
 
-Renderer.Initialize(Systems)
+    local Systems = {
+        Component = GetDependency("Component"),
+        Event = GetDependency("Event"),
+        Cleanup = GetDependency("Cleanup"),
+        Theme = GetDependency("Theme"),
+        Animation = GetDependency("Animation"),
+        Bounds = GetDependency("Bounds"),
+        Scale = GetDependency("Scale"),
+        Layout = GetDependency("Layout"),
+        Container = GetDependency("Container"),
+        Input = GetDependency("Input"),
+        Clipping = GetDependency("Clipping"),
+        State = GetDependency("State"),
+        Focus = GetDependency("Focus"),
+        Screen = GetDependency("Screen"),
+        Manager = GetDependency("Manager")
+    }
 
-Systems.Renderer = Renderer
+    -- Renderer initialization
 
-for name, system in pairs(Systems) do
-    GUI[name] = system
-end
+    local Renderer = GetDependency("Renderer")
 
-GUI.Systems = table.freeze(Systems)
+    Renderer.Initialize(Systems)
 
--- Widget registration
+    Systems.Renderer = Renderer
 
-local WidgetRoot = Root.widgets
+    for name, system in pairs(Systems) do
+        GUI[name] = system
+    end
 
-local Widgets = {
-    Button = require(WidgetRoot.button),
-    Checkbox = require(WidgetRoot.checkbox),
-    Switch = require(WidgetRoot.switch),
-    Label = require(WidgetRoot.label),
-    TextField = require(WidgetRoot.textfield),
-    Slider = require(WidgetRoot.slider),
-    Dropdown = require(WidgetRoot.dropdown),
-    ColorPicker = require(WidgetRoot.colorpicker),
-    ScrollPanel = require(WidgetRoot.scrollpanel),
-    TabPanel = require(WidgetRoot.tabpanel),
-    ProgressBar = require(WidgetRoot.progressbar),
-    Tooltip = require(WidgetRoot.tooltip),
-    NumberField = require(WidgetRoot.numberfield),
-    KeybindSelector = require(WidgetRoot.keybind),
-    Window = require(WidgetRoot.window),
-    Collapsible = require(WidgetRoot.collapsible),
-    Notification = require(WidgetRoot.notification),
-    Dialog = require(WidgetRoot.dialog),
-    ContextMenu = require(WidgetRoot.contextmenu)
-}
+    GUI.Systems = table.freeze(Systems)
 
-GUI.Widgets = table.freeze(Widgets)
+    -- Widget registration
+
+    local Widgets = {
+        Button = GetDependency("Button"),
+        Checkbox = GetDependency("Checkbox"),
+        Switch = GetDependency("Switch"),
+        Label = GetDependency("Label"),
+        TextField = GetDependency("TextField"),
+        Slider = GetDependency("Slider"),
+        Dropdown = GetDependency("Dropdown"),
+        ColorPicker = GetDependency("ColorPicker"),
+        ScrollPanel = GetDependency("ScrollPanel"),
+        TabPanel = GetDependency("TabPanel"),
+        ProgressBar = GetDependency("ProgressBar"),
+        Tooltip = GetDependency("Tooltip"),
+        NumberField = GetDependency("NumberField"),
+        KeybindSelector = GetDependency("KeybindSelector"),
+        Window = GetDependency("Window"),
+        Collapsible = GetDependency("Collapsible"),
+        Notification = GetDependency("Notification"),
+        Dialog = GetDependency("Dialog"),
+        ContextMenu = GetDependency("ContextMenu")
+    }
+
+    GUI.Widgets = table.freeze(Widgets)
 
 -- Screen creation
 
@@ -561,4 +571,7 @@ function GUI.DestroyAll()
     Systems.Manager.DestroyAll()
 end
 
-return GUI
+    return GUI
+end
+
+return Initialize
