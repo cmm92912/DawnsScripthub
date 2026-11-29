@@ -33,6 +33,9 @@ local function Fetch(path)
 
     assert(ran, "Failed to run " .. path .. ": " .. tostring(result))
 
+    -- An empty or missing file compiles fine and returns nothing; catch it here.
+    assert(result ~= nil, path .. " returned nothing (missing file, empty file, or no return)")
+
     return result
 end
 
