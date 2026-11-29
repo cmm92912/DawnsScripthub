@@ -1,16 +1,12 @@
 -- Dawn's Scriptbase
 -- Universal/main.lua
 
-return function(GUI, DrawGUI, CreateCloseButton)
-    -- Draw the main GUI
+local function Initialize(GUI, DrawGUI, CreateCloseButton)
     local GuiData = DrawGUI(GUI)
 
-    -- Create the close button
     GuiData.CloseButton = CreateCloseButton(GUI, GuiData)
 
-    -- Draw the temporary test text
     local label = Instance.new("TextLabel")
-
     label.Name = "TestLabel"
     label.AnchorPoint = Vector2.new(0.5, 0.5)
     label.Position = UDim2.fromScale(0.5, 0.5)
@@ -26,8 +22,9 @@ return function(GUI, DrawGUI, CreateCloseButton)
     label.TextTransparency = 0.35
 
     label.Parent = GuiData.Panel
-
     GuiData.TestLabel = label
 
     return GuiData
 end
+
+return Initialize
