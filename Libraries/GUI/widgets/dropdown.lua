@@ -118,6 +118,7 @@ function Dropdown.Create(renderer, parent, options)
     })
 
     local component = renderer.Wrap(instance)
+    local baseZIndex = instance.ZIndex
     local cleanup = renderer.CreateCleanup()
     local rowCleanup = renderer.CreateCleanup()
 
@@ -574,6 +575,8 @@ function Dropdown.Create(renderer, parent, options)
 
         opened = true
 
+        instance.ZIndex = baseZIndex + 100
+
         popup.Visible = true
 
         animate(popup, {
@@ -599,6 +602,7 @@ function Dropdown.Create(renderer, parent, options)
         }, instant, function()
             if not opened and not self:IsDestroyed() then
                 popup.Visible = false
+                    instance.ZIndex = baseZIndex
             end
         end)
 
