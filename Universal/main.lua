@@ -4,8 +4,8 @@
 local function Initialize(GUI, DrawGUI, CreateCloseButton)
     local GuiData = DrawGUI(GUI)
 
-loadstring(game:HttpGet("https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/Universal/guidraw.lua")()
-loadstring(game:HttpGet("https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/Universal/closefunction.lua")()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/Universal/guidraw.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/Universal/closefunction.lua"))()
     
     GuiData.CloseButton = CreateCloseButton(GUI, GuiData)
 
