@@ -1,7 +1,26 @@
 -- Dawn's Scriptbase | Tests/GUITest.lua
 -- GUI showcase. Supply the modules from a trusted, authorized test harness.
 -- This file returns a function accepting the flat dependency table and initializer.
-return function(Dependencies, Initialize)
+-- Dawn's Scriptbase | Tests/GUITest.lua
+
+local root = script.Parent.Parent
+local folder = root.Libraries.GUI
+
+local Dependencies = {}
+
+local function registerModules(directory)
+    for _, module in ipairs(directory:GetChildren()) do
+        if module:IsA("ModuleScript") and module.Name ~= "init" then
+            Dependencies[module.Name] = require(module)
+        elseif module:IsA("Folder") then
+            registerModules(module)
+        end
+    end
+end
+
+registerModules(folder)
+
+local Initialize = require(folder.init)
     local GUI = Initialize(Dependencies)
     local screen = GUI.CreateScreen({Name = "DawnGUITest", ResetOnSpawn = false})
     local window = GUI.CreateWindow(screen, {
@@ -94,3 +113,50 @@ return function(Dependencies, Initialize)
         local scroll = make("ScrollPanel", p, {AutomaticCanvas = true}, 160)
         for i = 1, 15 do make("Label", scroll:GetInstance(), {Text = "Scroll item " .. i}, 25) end
         button(p, "Scroll to bottom", function() scroll:ScrollToBottom(true) end)
+        button(p, "Scroll to top", function() scroll:ScrollToTop(true) end)
+        button(p, "Open second window", function()
+            local w = GUI.CreateWindow(screen, {Title = "Window test", Size = UDim2.fromOffset(320, 220), Centered = true, DestroyOnClose = true})
+            make("Label", w:GetContent(), {Text = "Drag, resize, minimize or maximize."})
+            watch(w, "OnResizeEnded", "Window"); watch(w, "OnDragEnded", "Window")
+        end)
+    end)
+    section("Overlays", function(p)
+        local target = button(p, "Hover here for tooltip", function() end)
+        GUI.CreateTooltip(screen, {Target = target, Text = "Tooltip test", Delay = 0.4})
+        button(p, "Show notification", function() GUI.Notify(screen, {Title = "Test notification", Text = "Hover to pause", Duration = 5, ShowProgress = true}) end)
+        button(p, "Show alert", function() GUI.Alert(screen, {Title = "Alert test", Text = "Press OK", DestroyOnClose = true}) end)
+        button(p, "Show confirmation", function()
+            local d = GUI.Confirm(screen, {Title = "Confirmation test", Text = "Choose either response", DestroyOnClose = true})
+            watch(d, "OnClosed", "Dialog")
+        end)
+        local menuTarget = button(p, "Open context menu", function() end)
+        local menu = GUI.CreateContextMenu(screen, {Target = menuTarget, Items = {{Id = "first", Text = "First action", Callback = function() log("First action") end}, {Id = "second", Text = "Second action", Callback = function() log("Second action") end}}})
+        watch(menuTarget, "OnClick", "Context menu", function() menu:OpenAtCursor() end)
+        watch(menu, "OnItemSelected", "ContextMenu")
+    end)
+    section("Systems", function(p)
+        button(p, "Toggle animations", function() GUI.SetAnimationsEnabled(not GUI.AreAnimationsEnabled()); log("Animations", GUI.AreAnimationsEnabled()) end)
+        button(p, "Test state", function()
+            local state = GUI.CreateState(0)
+            state:Set(42); assert(state:Get() == 42); state:Reset(); assert(state:Get() == 0); state:Destroy(); log("State PASS")
+        end)
+        button(p, "Test event", function()
+            local event = GUI.CreateEvent()
+            event:Once(function(value) log("Event received", value); event:Destroy() end)
+            event:Fire(42)
+        end)
+        button(p, "Test cleanup", function()
+            local cleanup = GUI.CreateCleanup()
+            local frame = Instance.new("Frame")
+            frame.Parent = screen; cleanup:Add(frame); cleanup:Destroy(); assert(frame.Parent == nil); log("Cleanup PASS")
+        end)
+        button(p, "Cycle theme", function()
+            local names = GUI.GetThemeNames()
+            local name = names[1]
+            for i, n in ipairs(names) do if n == GUI.GetActiveTheme() then name = names[i % #names + 1]; break end end
+            if name then GUI.SetTheme(name); log("Theme for new widgets", name) end
+        end)
+    end)
+    tabs:SelectTab("Basic")
+    log("Showcase ready; see console for any construction errors")
+    return GUI, screen, window
