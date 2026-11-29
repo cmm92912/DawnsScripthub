@@ -1,3 +1,35 @@
+-- Dawn's Scriptbase | Tests/GUITest.lua
+-- GUI showcase. Supply the modules from a trusted, authorized test harness.
+-- This file returns a function accepting the flat dependency table and initializer.
+return function(Dependencies, Initialize)
+    local GUI = Initialize(Dependencies)
+    local screen = GUI.CreateScreen({Name = "DawnGUITest", ResetOnSpawn = false})
+    local window = GUI.CreateWindow(screen, {
+        Title = "Dawn's GUI Test", Size = UDim2.fromOffset(620, 510),
+        Centered = true, DestroyOnClose = true
+    })
+    local content = window:GetContent()
+    local tabs = GUI.CreateTabPanel(content, {
+        Size = UDim2.new(1, 0, 1, -44), TabWidth = 100, LayoutOrder = 1
+    })
+    local status = GUI.CreateLabel(content, {
+        Text = "Ready", Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 2
+    })
+    local function log(message, ...)
+        local parts = {message}
+        for i = 1, select('#', ...) do
+            parts[#parts + 1] = tostring(select(i, ...))
+        end
+        local line = table.concat(parts, " | ")
+        print("[Dawn GUI Test] " .. line)
+        status:SetText(line)
+    end
+    local function attempt(name, callback)
+        local ok, result = pcall(callback)
+        if not ok then warn("[Dawn GUI Test] " .. name .. ": " .. tostring(result)) end
+        return ok, result
+    end
+    local function watch(widget, event, name, callback)
         if widget[event] then
             widget[event]:Connect(function(...)
                 log(name .. "." .. event, ...)
@@ -62,51 +94,3 @@
         local scroll = make("ScrollPanel", p, {AutomaticCanvas = true}, 160)
         for i = 1, 15 do make("Label", scroll:GetInstance(), {Text = "Scroll item " .. i}, 25) end
         button(p, "Scroll to bottom", function() scroll:ScrollToBottom(true) end)
-        button(p, "Scroll to top", function() scroll:ScrollToTop(true) end)
-        button(p, "Open second window", function()
-            local w = GUI.CreateWindow(screen, {Title = "Window test", Size = UDim2.fromOffset(320, 220), Centered = true, DestroyOnClose = true})
-            make("Label", w:GetContent(), {Text = "Drag, resize, minimize or maximize."})
-            watch(w, "OnResizeEnded", "Window"); watch(w, "OnDragEnded", "Window")
-        end)
-    end)
-    section("Overlays", function(p)
-        local target = button(p, "Hover here for tooltip", function() end)
-        GUI.CreateTooltip(screen, {Target = target, Text = "Tooltip test", Delay = 0.4})
-        button(p, "Show notification", function() GUI.Notify(screen, {Title = "Test notification", Text = "Hover to pause", Duration = 5, ShowProgress = true}) end)
-        button(p, "Show alert", function() GUI.Alert(screen, {Title = "Alert test", Text = "Press OK", DestroyOnClose = true}) end)
-        button(p, "Show confirmation", function()
-            local d = GUI.Confirm(screen, {Title = "Confirmation test", Text = "Choose either response", DestroyOnClose = true})
-            watch(d, "OnClosed", "Dialog")
-        end)
-        local menuTarget = button(p, "Open context menu", function() end)
-        local menu = GUI.CreateContextMenu(screen, {Target = menuTarget, Items = {{Id = "first", Text = "First action", Callback = function() log("First action") end}, {Id = "second", Text = "Second action", Callback = function() log("Second action") end}}})
-        watch(menuTarget, "OnClick", "Context menu", function() menu:OpenAtCursor() end)
-        watch(menu, "OnItemSelected", "ContextMenu")
-    end)
-    section("Systems", function(p)
-        button(p, "Toggle animations", function() GUI.SetAnimationsEnabled(not GUI.AreAnimationsEnabled()); log("Animations", GUI.AreAnimationsEnabled()) end)
-        button(p, "Test state", function()
-            local state = GUI.CreateState(0)
-            state:Set(42); assert(state:Get() == 42); state:Reset(); assert(state:Get() == 0); state:Destroy(); log("State PASS")
-        end)
-        button(p, "Test event", function()
-            local event = GUI.CreateEvent()
-            event:Once(function(value) log("Event received", value); event:Destroy() end)
-            event:Fire(42)
-        end)
-        button(p, "Test cleanup", function()
-            local cleanup = GUI.CreateCleanup()
-            local frame = Instance.new("Frame")
-            frame.Parent = screen; cleanup:Add(frame); cleanup:Destroy(); assert(frame.Parent == nil); log("Cleanup PASS")
-        end)
-        button(p, "Cycle theme", function()
-            local names = GUI.GetThemeNames()
-            local name = names[1]
-            for i, n in ipairs(names) do if n == GUI.GetActiveTheme() then name = names[i % #names + 1]; break end end
-            if name then GUI.SetTheme(name); log("Theme for new widgets", name) end
-        end)
-    end)
-    tabs:SelectTab("Basic")
-    log("Showcase ready; see console for any construction errors")
-    return GUI, screen, window
-end
