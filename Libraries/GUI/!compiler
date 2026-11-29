@@ -1,0 +1,66 @@
+local BASE_URL = "YOUR_RAW_GUI_DIRECTORY_URL/"
+
+local function load(path)
+    local source = game:HttpGet(BASE_URL .. path)
+    local chunk, err = loadstring(source)
+
+    if not chunk then
+        error("[Dawn GUI] Failed to compile " .. path .. ": " .. tostring(err))
+    end
+
+    return chunk()
+end
+
+local GUI = {
+    Core = {},
+    Widgets = {}
+}
+
+-- Core components
+
+GUI.Core.Animation = load("animation.lua")
+GUI.Core.Bounds = load("bounds.lua")
+GUI.Core.Cleanup = load("cleanup.lua")
+GUI.Core.Clipping = load("clipping.lua")
+GUI.Core.Component = load("component.lua")
+GUI.Core.Container = load("container.lua")
+GUI.Core.Event = load("event.lua")
+GUI.Core.Focus = load("focus.lua")
+GUI.Core.Input = load("input.lua")
+GUI.Core.Layout = load("layout.lua")
+GUI.Core.Manager = load("manager.lua")
+GUI.Core.Renderer = load("renderer.lua")
+GUI.Core.Scale = load("scale.lua")
+GUI.Core.Screen = load("screen.lua")
+GUI.Core.State = load("state.lua")
+GUI.Core.Theme = load("theme.lua")
+
+-- Widgets
+
+GUI.Widgets.Button = load("widgets/button.lua")
+GUI.Widgets.Checkbox = load("widgets/checkbox.lua")
+GUI.Widgets.Collapsible = load("widgets/collapsible.lua")
+GUI.Widgets.ColorPicker = load("widgets/colorpicker.lua")
+GUI.Widgets.ContextMenu = load("widgets/contextmenu.lua")
+GUI.Widgets.Dialog = load("widgets/dialog.lua")
+GUI.Widgets.Dropdown = load("widgets/dropdown.lua")
+GUI.Widgets.Keybind = load("widgets/keybind.lua")
+GUI.Widgets.Label = load("widgets/label.lua")
+GUI.Widgets.Notification = load("widgets/notification.lua")
+GUI.Widgets.NumberField = load("widgets/numberfield.lua")
+GUI.Widgets.ProgressBar = load("widgets/progressbar.lua")
+GUI.Widgets.ScrollPanel = load("widgets/scrollpanel.lua")
+GUI.Widgets.Slider = load("widgets/slider.lua")
+GUI.Widgets.Switch = load("widgets/switch.lua")
+GUI.Widgets.TabPanel = load("widgets/tabpanel.lua")
+GUI.Widgets.TextField = load("widgets/textfield.lua")
+GUI.Widgets.Tooltip = load("widgets/tooltip.lua")
+GUI.Widgets.Window = load("widgets/window.lua")
+
+-- Initialization
+
+GUI.Init = load("init.lua")
+
+print("[Dawn GUI] All components loaded.")
+
+return GUI
