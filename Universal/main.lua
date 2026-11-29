@@ -10,6 +10,14 @@ local CACHE_BUST = true
 -- Must not be a modifier key (Shift/Ctrl/Alt): the keybind widget rejects those.
 local DEFAULT_TOGGLE_KEY = Enum.KeyCode.Insert
 
+-- Run the game detector as soon as the GUI loads (it also runs from its button).
+local AUTO_DETECT = true
+
+-- Games that have a script. Keys are a PlaceId or a GameId (universe id).
+-- Script is the repo path that gets loaded when "Run script" is pressed.
+-- Example: [1234567890] = {Script = "Games/BlackHoleCore/main.lua"},
+local SupportedGames = {}
+
 -- Loading
 
 local function Fetch(path)
@@ -96,11 +104,15 @@ local GUI = Initialize(Dependencies)
 
 -- Theme
 -- Base colors come from guidraw.lua; the rest are derived from them.
--- Change these three and everything follows.
+-- Change these and everything follows.
 
 local PanelColor = Color3.fromHex("1E1E4E")
 local AccentColor = Color3.fromHex("1971C2")
 local TextColor = Color3.fromHex("DEDAF5")
+
+-- Outline color of the selected tab / list item. Guessed from your sketch.
+local SelectedColor = Color3.fromHex("6741D9")
+
 local White = Color3.new(1, 1, 1)
 
 local themeColors = GUI.GetTheme("Dark").Colors
@@ -122,6 +134,14 @@ themeColors.Border = AccentColor
 GUI.RegisterTheme("Dawns", {Colors = themeColors}, "Dark")
 GUI.SetTheme("Dawns")
 
+local Style = {
+    Fill = PanelColor,
+    Outline = AccentColor,
+    Selected = SelectedColor,
+    Text = TextColor,
+    StrokeTransparency = 0.35
+}
+
 -- Universal GUI
 
 local DrawGUI = Fetch("Universal/guidraw.lua")
@@ -132,6 +152,8 @@ local ApplyWindowBehavior = FetchFirst({
 })
 local CreateRestoreFunction = Fetch("Universal/restorefunction.lua")
 local CreateRestore = Fetch("Universal/restore.lua")
+local CreateLayout = Fetch("Universal/layout.lua")
+local BuildOtherTab = Fetch("Universal/othertab.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 local GuiData = DrawGUI(GUI)
@@ -143,7 +165,66 @@ local RestoreFunction = CreateRestoreFunction(GUI, GuiData)
 
 GuiData.Restore = CreateRestore(GUI, GuiData, RestoreFunction)
 
--- Toggle menu keybind
+-- Tabs
+
+local layout = CreateLayout(GUI, GuiData, Style)
+
+GuiData.Layout = layout
+
+layout:AddSide("Universal", "Universal")
+layout:AddSide("Game", "Current game")
+layout:AddSide("Other", "Other")
+
+local function Placeholder(page, text)
+    local label = Instance.new("TextLabel")
+
+    label.BackgroundTransparency = 1
+    label.BorderSizePixel = 0
+    label.Size = UDim2.new(1, 0, 0, 24)
+    label.LayoutOrder = 2
+    label.Text = text
+    label.TextSize = 15
+    label.Font = Enum.Font.GothamMedium
+    label.TextColor3 = TextColor
+    label.TextTransparency = 0.35
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = page.Frame
+end
+
+-- Universal
+
+local universalMain = layout:AddTop("Universal", "Main", "Main")
+
+for _, name in ipairs({"ESP", "Movement", "Misc"}) do
+    Placeholder(layout:AddTop("Universal", name, name), name .. " tools will go here.")
+end
+
+-- Current game
+
+local gameMain = layout:AddTop("Game", "Main", "Main")
+
+Placeholder(gameMain, "Run the game detector (Other > Main) to see if this game has a script.")
+
+-- Other
+
+local otherMain = layout:AddTop("Other", "Main", "Main")
+
+Placeholder(layout:AddTop("Other", "DawnNative", "Dawn native"), "Dawn's own scripts will go here.")
+Placeholder(layout:AddTop("Other", "Others", "Others"), "Other scripts will go here.")
+
+BuildOtherTab(GUI, GuiData, layout, otherMain, {
+    Style = Style,
+    Games = SupportedGames,
+    AutoDetect = AUTO_DETECT,
+
+    RunScript = function(entry)
+        local run = Fetch(entry.Script)
+
+        run(GUI, GuiData, layout)
+    end
+})
+
+-- Toggle menu keybind (Universal > Main)
 
 local TOGGLE_NAME = "ToggleMenu"
 
@@ -168,12 +249,13 @@ local function ToModifiers(binding)
     }
 end
 
-local toggleSelector = GUI.CreateWidget("KeybindSelector", GuiData.Panel, {
+local toggleSelector = GUI.CreateWidget("KeybindSelector", universalMain.Frame, {
     Name = "ToggleKeybind",
     Text = "Toggle menu keybind",
 
-    Position = UDim2.fromOffset(20, 16),
-    Size = UDim2.new(1, -80, 0, 36),
+    -- Leaves room for the close button in the panel's top-right corner.
+    Size = UDim2.new(1, -40, 0, 36),
+    LayoutOrder = 1,
 
     Value = {Key = DEFAULT_TOGGLE_KEY},
 
@@ -214,6 +296,10 @@ end
 
 toggleSelector.OnCaptureEnded:Connect(ResumeKeybinds)
 toggleSelector.OnCaptureCancelled:Connect(ResumeKeybinds)
+
+-- Start on Universal
+
+layout:SelectSide("Universal")
 
 -- Cleanup
 
