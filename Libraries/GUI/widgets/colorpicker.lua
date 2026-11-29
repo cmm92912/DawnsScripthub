@@ -55,6 +55,7 @@ function ColorPicker.Create(renderer, parent, options)
     })
 
     local component = renderer.Wrap(instance)
+    local baseZIndex = instance.ZIndex
     local cleanup = renderer.CreateCleanup()
 
     local state = renderer.CreateState(
@@ -713,6 +714,7 @@ function ColorPicker.Create(renderer, parent, options)
         end
 
         opened = true
+        instance.ZIndex = baseZIndex + 100
         popup.Visible = true
 
         animatePopup(popupHeight, instant)
@@ -738,6 +740,7 @@ function ColorPicker.Create(renderer, parent, options)
         animatePopup(0, instant, function()
             if not opened and not self:IsDestroyed() then
                 popup.Visible = false
+                instance.ZIndex = baseZIndex
             end
         end)
 
