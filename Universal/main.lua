@@ -3,11 +3,23 @@
 
 local BASE = "https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/"
 
--- Downloads a file from the repo, compiles it, runs it, and returns what it returns.
--- Any failure tells you exactly which file broke.
+-- Appends ?cb=<time> to every download so GitHub's raw cache can't serve stale files.
+-- Turn this off once the script is stable.
+local CACHE_BUST = true
+
+local DEFAULT_TOGGLE_KEY = Enum.KeyCode.RightShift
+
+-- Loading
+
 local function Fetch(path)
+    local url = BASE .. path
+
+    if CACHE_BUST then
+        url = url .. "?cb=" .. os.time()
+    end
+
     local ok, source = pcall(function()
-        return game:HttpGet(BASE .. path, true)
+        return game:HttpGet(url, true)
     end)
 
     assert(ok, "Failed to download " .. path .. ": " .. tostring(source))
@@ -21,6 +33,23 @@ local function Fetch(path)
     assert(ran, "Failed to run " .. path .. ": " .. tostring(result))
 
     return result
+end
+
+-- Tries each path in order (handles "window stuff.lua" vs "windowstuff.lua").
+local function FetchFirst(paths)
+    local lastError
+
+    for _, path in ipairs(paths) do
+        local ok, result = pcall(Fetch, path)
+
+        if ok then
+            return result
+        end
+
+        lastError = result
+    end
+
+    error(lastError, 0)
 end
 
 -- GUI framework
@@ -61,33 +90,131 @@ assert(type(Initialize) == "function", "init.lua did not return Initialize")
 
 local GUI = Initialize(Dependencies)
 
+-- Theme
+-- Base colors come from guidraw.lua; the rest are derived from them.
+-- Change these three and everything follows.
+
+local PanelColor = Color3.fromHex("1E1E4E")
+local AccentColor = Color3.fromHex("1971C2")
+local TextColor = Color3.fromHex("DEDAF5")
+local White = Color3.new(1, 1, 1)
+
+local themeColors = GUI.GetTheme("Dark").Colors
+
+themeColors.Background = PanelColor
+themeColors.Surface = PanelColor:Lerp(White, 0.08)
+themeColors.SurfaceHover = PanelColor:Lerp(White, 0.14)
+themeColors.SurfacePressed = PanelColor:Lerp(White, 0.20)
+
+themeColors.Accent = AccentColor
+themeColors.AccentHover = AccentColor:Lerp(White, 0.20)
+
+themeColors.Text = TextColor
+themeColors.TextSecondary = TextColor:Lerp(PanelColor, 0.35)
+themeColors.TextDisabled = TextColor:Lerp(PanelColor, 0.65)
+
+themeColors.Border = AccentColor
+
+GUI.RegisterTheme("Dawns", {Colors = themeColors}, "Dark")
+GUI.SetTheme("Dawns")
+
 -- Universal GUI
 
 local DrawGUI = Fetch("Universal/guidraw.lua")
 local CreateCloseButton = Fetch("Universal/closefunction.lua")
+local ApplyWindowBehavior = FetchFirst({
+    "Universal/windowstuff.lua",
+    "Universal/window%20stuff.lua"
+})
+local CreateRestoreFunction = Fetch("Universal/restorefunction.lua")
+local CreateRestore = Fetch("Universal/restore.lua")
+local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 local GuiData = DrawGUI(GUI)
 
 GuiData.CloseButton = CreateCloseButton(GUI, GuiData)
+GuiData.Window = ApplyWindowBehavior(GUI, GuiData)
 
-local label = Instance.new("TextLabel")
+local RestoreFunction = CreateRestoreFunction(GUI, GuiData)
 
-label.Name = "TestLabel"
-label.AnchorPoint = Vector2.new(0.5, 0.5)
-label.Position = UDim2.fromScale(0.5, 0.5)
-label.Size = UDim2.fromScale(0.8, 0.2)
+GuiData.Restore = CreateRestore(GUI, GuiData, RestoreFunction)
 
-label.BackgroundTransparency = 1
-label.BorderSizePixel = 0
+-- Toggle menu keybind
 
-label.Text = "It worked :D"
-label.TextSize = 24
-label.Font = Enum.Font.GothamMedium
-label.TextColor3 = Color3.fromHex("DEDAF5")
-label.TextTransparency = 0.35
+local TOGGLE_NAME = "ToggleMenu"
 
-label.Parent = GuiData.Panel
+local keybinds = KeybindManager.new()
 
-GuiData.TestLabel = label
+GuiData.Keybinds = keybinds
+
+local function ToggleMenu()
+    if GuiData.Screen:IsVisible() then
+        GuiData.Screen:Hide()
+    else
+        GuiData.Restore.OnKeybind()
+    end
+end
+
+-- The selector stores Control; the manager calls it Ctrl.
+local function ToModifiers(binding)
+    return {
+        Ctrl = binding.Control,
+        Shift = binding.Shift,
+        Alt = binding.Alt
+    }
+end
+
+local toggleSelector = GUI.CreateWidget("KeybindSelector", GuiData.Panel, {
+    Name = "ToggleKeybind",
+    Text = "Toggle menu keybind",
+
+    Position = UDim2.fromOffset(20, 16),
+    Size = UDim2.new(1, -80, 0, 36),
+
+    Value = {Key = DEFAULT_TOGGLE_KEY},
+
+    AllowMouse = false,
+    AllowGamepad = false
+})
+
+GuiData.ToggleKeybind = toggleSelector
+
+local initial = toggleSelector:GetBinding() or {Key = DEFAULT_TOGGLE_KEY}
+
+keybinds:Register(TOGGLE_NAME, {
+    Key = initial.Key,
+    Modifiers = ToModifiers(initial),
+    OnPress = ToggleMenu
+})
+
+toggleSelector.OnChanged:Connect(function(binding)
+    if binding then
+        keybinds:SetKey(TOGGLE_NAME, binding.Key, ToModifiers(binding))
+        keybinds:SetEnabled(TOGGLE_NAME, true)
+    else
+        keybinds:SetEnabled(TOGGLE_NAME, false)
+    end
+end)
+
+-- Don't fire the toggle while a new key is being captured. The re-enable is
+-- delayed so the key that finishes the capture can't also toggle the menu.
+toggleSelector.OnCaptureStarted:Connect(function()
+    keybinds:SetManagerEnabled(false)
+end)
+
+local function ResumeKeybinds()
+    task.delay(0.2, function()
+        keybinds:SetManagerEnabled(true)
+    end)
+end
+
+toggleSelector.OnCaptureEnded:Connect(ResumeKeybinds)
+toggleSelector.OnCaptureCancelled:Connect(ResumeKeybinds)
+
+-- Cleanup
+
+GuiData.Screen:GetInstance().Destroying:Connect(function()
+    keybinds:Destroy()
+end)
 
 return GuiData
