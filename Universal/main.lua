@@ -7,7 +7,8 @@ local BASE = "https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/hea
 -- Turn this off once the script is stable.
 local CACHE_BUST = true
 
-local DEFAULT_TOGGLE_KEY = Enum.KeyCode.RightShift
+-- Must not be a modifier key (Shift/Ctrl/Alt): the keybind widget rejects those.
+local DEFAULT_TOGGLE_KEY = Enum.KeyCode.Insert
 
 -- Loading
 
