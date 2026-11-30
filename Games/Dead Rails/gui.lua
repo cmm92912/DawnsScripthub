@@ -572,7 +572,10 @@ return function(tab)
         hudLines.Finish.Text = left > 0
             and ("Finish timer: %d:%02d"):format(math.floor(left / 60), math.floor(left % 60))
             or "Finish timer: ready"
-        hudLines.Fuel.Text = "Fuel: " .. (fuel and (fuel .. "%") or "?")
+        local maxFuel = (type(settings.MaxFuel) == "number" and settings.MaxFuel) or 240
+
+        hudLines.Fuel.Text = "Fuel: " .. (fuel and ("%d%% (%d/%d)"):format(fuel,
+            math.floor(fuel / 100 * maxFuel + 0.5), maxFuel) or "?")
 
         local distance = train and DialText(train, "DistanceDial")
 
@@ -1792,7 +1795,7 @@ return function(tab)
         hoverLines.Buy.Text = stats.Buy and ("Buy: $" .. stats.Buy) or ""
         hoverLines.Sell.Text = stats.Sell and ("Sell: $" .. stats.Sell) or ""
         hoverLines.Fuel.Text = stats.Fuel
-            and ("Fuel: +%d%%"):format(math.floor(stats.Fuel / settings.MaxFuel * 100 + 0.5)) or ""
+            and ("Fuel: +%d (%d%%)"):format(stats.Fuel, math.floor(stats.Fuel / settings.MaxFuel * 100 + 0.5)) or ""
     end
 
     task.spawn(function()
