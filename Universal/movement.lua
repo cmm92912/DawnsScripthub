@@ -69,6 +69,8 @@ return function(GUI, page, Options)
         HoverSpeed = 20,
         DanceTurnTime = 0.7,
         DanceHoldTime = 0.2,
+        CheerTurnTime = 0.7,
+        CheerHoldTime = 0.2,
         LaughTime = 0.35,
         LaughHoldTime = 0.2,
         ClipStopEmote = true,
@@ -893,10 +895,13 @@ return function(GUI, page, Options)
     -- the same name is treated as "not identical" and the clip stops.
     local EMOTE_IDS = {
         dance2 = {["182436842"] = true, ["182491248"] = true, ["182491277"] = true},
-        laugh = {["129423131"] = true}
+        laugh = {["129423131"] = true},
+        cheer = {["129423030"] = true}
     }
 
-    local DEFAULT_EMOTE = {dance2 = "182436842", laugh = "129423131"}
+    local DEFAULT_EMOTE = {dance2 = "182436842", laugh = "129423131", cheer = "129423030"}
+
+    local CLIP_NAMES = {dance2 = "Dance clip: ", laugh = "Laugh clip: ", cheer = "Ledge clip: "}
 
     local clipRun = nil
 
@@ -1035,7 +1040,7 @@ return function(GUI, page, Options)
                     end)
                 end
 
-                log(ok and "Event" or "Warning", (emote == "dance2" and "Dance clip: " or "Laugh clip: ") .. message)
+                log(ok and "Event" or "Warning", CLIP_NAMES[emote] .. message)
 
                 if clipRun == run then
                     clipRun = nil
@@ -1062,7 +1067,9 @@ return function(GUI, page, Options)
             humanoid.AutoRotate = false
 
             local startFacing = Flat(root.CFrame.LookVector)
-            local triggerAt = emote == "dance2" and s.DanceTurnTime or s.LaughTime
+            local triggerAt = (emote == "dance2" and s.DanceTurnTime)
+                or (emote == "cheer" and s.CheerTurnTime)
+                or s.LaughTime
 
             -- Keep still and keep facing the same way until the moment.
             while track.TimePosition < triggerAt and track.IsPlaying and not run.Cancelled do
@@ -1079,13 +1086,14 @@ return function(GUI, page, Options)
                 return Finish(false, "didn't work, the emote stopped early (lower the timing)")
             end
 
-            if emote == "dance2" then
+            if emote == "dance2" or emote == "cheer" then
                 -- Sharp 90 degree turn left, then hold right.
                 local facing = Flat((CFrame.lookAt(Vector3.new(), startFacing) * CFrame.Angles(0, math.rad(90), 0)).LookVector)
                 local right = Flat(CFrame.lookAt(Vector3.new(), facing).RightVector)
 
                 root.CFrame = CFrame.lookAt(root.Position, root.Position + facing)
-                HoldMove(run, humanoid, root, facing, Unit(right), s.DanceHoldTime)
+                HoldMove(run, humanoid, root, facing, Unit(right),
+                    emote == "cheer" and s.CheerHoldTime or s.DanceHoldTime)
             else
                 -- Instantly turn around (face away from the wall), then walk backwards
                 -- into the wall and jump, all in the same frame.
@@ -1115,7 +1123,14 @@ return function(GUI, page, Options)
                 through = Workspace:Raycast(startPosition, moved, params) ~= nil
             end
 
-            if through then
+            -- Ledge clip: success is ending up higher.
+            if emote == "cheer" then
+                if moved.Y > 1 then
+                    Finish(true, ("got up! (+%.1f studs)"):format(moved.Y))
+                else
+                    Finish(false, "didn't get up, try adjusting the timing")
+                end
+            elseif through then
                 Finish(true, "went through!")
             else
                 Finish(false, "didn't go through, try adjusting the timing")
@@ -1139,6 +1154,14 @@ return function(GUI, page, Options)
         AllowModifierOnly = true,
         OnPress = function()
             PressClip("DanceClip", "dance2")
+        end
+    })
+
+    keybinds.Add("Movement.LedgeClip", {
+        Text = "Ledge clip (/e cheer)",
+        AllowModifierOnly = true,
+        OnPress = function()
+            PressClip("LedgeClip", "cheer")
         end
     })
 
@@ -1311,11 +1334,14 @@ return function(GUI, page, Options)
     Row("AntiFling")
 
     -- Clips
-    ui.Label(contents.Clips, "R6 only. Walk up to the wall (facing it) and press. "
+    ui.Label(contents.Clips, "R6 only. Walk up to the wall or ledge (facing it) and press. "
         .. "Tune the timing if you don't go through.", NextOrder("Clips"), {Faded = true, Height = 46})
     ClipRow("DanceClip", "Dance clip (/e dance2)", "dance2")
     Slider("Clips", "Dance turn time (right foot lands)", "DanceTurnTime", {Min = 0.1, Max = 2, Step = 0.05})
     Slider("Clips", "Dance hold-right time", "DanceHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
+    ClipRow("LedgeClip", "Ledge clip (/e cheer)", "cheer")
+    Slider("Clips", "Cheer turn time", "CheerTurnTime", {Min = 0.1, Max = 2, Step = 0.05})
+    Slider("Clips", "Cheer hold-right time", "CheerHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
     ClipRow("LaughClip", "Laugh clip (/e laugh)", "laugh")
     Slider("Clips", "Laugh time (head all the way back)", "LaughTime", {Min = 0.1, Max = 3, Step = 0.05})
     Slider("Clips", "Laugh hold-back time", "LaughHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
