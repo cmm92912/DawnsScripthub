@@ -155,6 +155,7 @@ local BuildMovement = Fetch("Universal/movement.lua")
 local BuildTeleport = Fetch("Universal/teleport.lua")
 local BuildTools = Fetch("Universal/tools.lua")
 local BuildServers = Fetch("Universal/servers.lua")
+local BuildAutoLoad = Fetch("Universal/autoload.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -931,6 +932,9 @@ reloadButton:GetInstance().Name = "ReloadUniversal"
 -- Universal > Main > Servers (rejoin, hop, new server, blacklist).
 Dawn.Servers = BuildServers(Dawn, universalMain.Frame, 2)
 
+-- Universal > Main > Auto-load (after teleports / when rejoining the same game).
+Dawn.AutoLoad = BuildAutoLoad(Dawn, universalMain.Frame, 3, {Base = BASE})
+
 -- Bring back what the previous copy had
 
 if Saved then
@@ -977,5 +981,25 @@ if Saved and type(Saved.ActiveModules) == "table" then
 end
 
 Log("Event", "Universal " .. (Saved and "updated" or "loaded"))
+
+-- Auto-loaded (after a teleport or rejoining): bring this game's script too.
+local autoReason = Env.DawnsAutoLoadReason
+Env.DawnsAutoLoadReason = nil
+
+if autoReason and not Saved then
+    local entry = FindGame(game.PlaceId, game.GameId)
+
+    if entry and not IsLoaded(entry) then
+        Log("Event", "Auto-load (" .. tostring(autoReason) .. "): loading " .. tostring(entry.Name or entry.Id))
+
+        task.spawn(function()
+            local ok, err = pcall(LoadGame, entry)
+
+            if not ok then
+                Log("Error", "Auto-load couldn't load the game script: " .. tostring(err))
+            end
+        end)
+    end
+end
 
 return Dawn
