@@ -74,7 +74,11 @@ return function(GUI, page, Options)
         LaughTime = 0.35,
         LaughHoldTime = 0.2,
         ClipStopEmote = true,
-        ClipStrictCheck = true
+        ClipStrictCheck = true,
+        ZoomFOV = 15,
+        ZoomSmooth = true,
+        ZoomScroll = true,
+        ZoomScaleEsp = false
     })
 
     local on = {}
@@ -664,6 +668,135 @@ return function(GUI, page, Options)
     })
 
     -- Our own shift lock. Roblox's is turned off while ours is on.
+    -- Zoom: narrows the camera's field of view (like a scope). Dawn's ESP labels keep
+    -- their on-screen size by default; "ESP follows zoom" makes them grow with it.
+    local zoom = {Base = nil, Billboards = {}, LastScan = 0, Action = "DawnsZoomScroll"}
+    local ContextActionService = game:GetService("ContextActionService")
+
+    local function ZoomCamera()
+        return Workspace.CurrentCamera
+    end
+
+    -- Dawn's own billboards (ESP dots, names...), with their original size remembered.
+    local function ScanBillboards()
+        local list = {}
+        local holders = {}
+
+        pcall(function() table.insert(holders, gethui()) end)
+        pcall(function() table.insert(holders, game:GetService("CoreGui")) end)
+        pcall(function() table.insert(holders, LocalPlayer:FindFirstChildOfClass("PlayerGui")) end)
+        table.insert(holders, Workspace)
+
+        local guis = {}
+        for _, holder in ipairs(holders) do
+            pcall(function()
+                for _, gui in ipairs(holder:GetChildren()) do
+                    if gui.Name:match("^Dawns") and not guis[gui] then
+                        guis[gui] = true
+                    end
+                end
+            end)
+        end
+
+        for gui in pairs(guis) do
+            do
+                for _, item in ipairs(gui:GetDescendants()) do
+                    if item:IsA("BillboardGui") then
+                        if not item:GetAttribute("DawnBaseSize") then
+                            item:SetAttribute("DawnBaseSize", item.Size)
+                        end
+
+                        table.insert(list, item)
+                    end
+                end
+            end
+        end
+
+        zoom.Billboards = list
+    end
+
+    local function ScaleBillboards(factor)
+        for _, item in ipairs(zoom.Billboards) do
+            local base = item.Parent and item:GetAttribute("DawnBaseSize")
+
+            if base then
+                item.Size = factor == 1 and base or UDim2.new(
+                    base.X.Scale, base.X.Offset * factor, base.Y.Scale, base.Y.Offset * factor)
+            end
+        end
+    end
+
+    Feature("Zoom", {
+        Name = "Zoom",
+        Section = "Camera",
+        Mode = "Hold",
+
+        Start = function()
+            local camera = ZoomCamera()
+
+            zoom.Base = camera and camera.FieldOfView or 70
+
+            if s.ZoomScroll then
+                ContextActionService:BindActionAtPriority(zoom.Action, function(_, state, input)
+                    if state == Enum.UserInputState.Change and input.Position.Z ~= 0 then
+                        -- Scroll up = zoom in more.
+                        s.ZoomFOV = math.clamp(s.ZoomFOV * (input.Position.Z > 0 and 0.85 or 1 / 0.85), 1, zoom.Base)
+                        return Enum.ContextActionResult.Sink
+                    end
+
+                    return Enum.ContextActionResult.Pass
+                end, false, Enum.ContextActionPriority.High.Value + 100, Enum.UserInputType.MouseWheel)
+            end
+        end,
+
+        Step = function(dt)
+            local camera = ZoomCamera()
+
+            if not camera or not zoom.Base then
+                return
+            end
+
+            local target = math.clamp(s.ZoomFOV, 1, 120)
+            local current = camera.FieldOfView
+
+            if s.ZoomSmooth then
+                current = current + (target - current) * math.clamp((dt or 1 / 60) * 14, 0, 1)
+            else
+                current = target
+            end
+
+            camera.FieldOfView = current
+
+            if os.clock() - zoom.LastScan > 0.25 then
+                zoom.LastScan = os.clock()
+                ScanBillboards()
+            end
+
+            if s.ZoomScaleEsp then
+                local factor = math.tan(math.rad(zoom.Base) / 2) / math.tan(math.rad(current) / 2)
+
+                ScaleBillboards(factor)
+            else
+                ScaleBillboards(1)
+            end
+        end,
+
+        Stop = function()
+            pcall(function()
+                ContextActionService:UnbindAction(zoom.Action)
+            end)
+
+            local camera = ZoomCamera()
+
+            if camera and zoom.Base then
+                camera.FieldOfView = zoom.Base
+            end
+
+            ScaleBillboards(1)
+            zoom.Base = nil
+        end
+    })
+
     Feature("ShiftLock", {
         Name = "Shift lock",
         Section = "Camera",
@@ -1326,6 +1459,11 @@ return function(GUI, page, Options)
         NextOrder("Camera"), {Faded = true, Height = 34})
     Row("UnlockZoom")
     Slider("Camera", "Max zoom distance", "MaxZoom", {Min = 20, Max = 1000, TypeMax = 100000})
+    Row("Zoom")
+    Slider("Camera", "Zoom (field of view, lower = closer)", "ZoomFOV", {Min = 1, Max = 70, Step = 0.5})
+    ui.Toggle(contents.Camera, "Smooth zoom", s, "ZoomSmooth", NextOrder("Camera"))
+    ui.Toggle(contents.Camera, "Scroll to change zoom while zoomed", s, "ZoomScroll", NextOrder("Camera"))
+    ui.Toggle(contents.Camera, "ESP follows zoom (labels grow when zoomed in)", s, "ZoomScaleEsp", NextOrder("Camera"))
     Row("ShiftLock")
 
     -- Character
