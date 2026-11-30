@@ -608,9 +608,25 @@ return function(tab)
 
     local gaugeLabel = ui.Label(hudSection, "", 10, {Faded = true, Height = 60})
 
-    ui.Button(hudSection, "Read fuel gauge (for fixing Fuel %)", 11, function()
+    ui.Button(hudSection, "Read train gauges (for fixing the HUD)", 11, function()
         local train = FindTrain()
-        local text = train and FuelRaw(train) or "no train found"
+        local text = "no train found"
+
+        if train then
+            local dials = {}
+
+            for _, part in ipairs(train:GetDescendants()) do
+                if part.Name:match("Dial") or part.Name:match("Clock") or part.Name:match("Time") then
+                    for _, label in ipairs(part:GetDescendants()) do
+                        if label:IsA("TextLabel") then
+                            table.insert(dials, part.Name .. "." .. label.Name .. "=\"" .. Trim(label.Text) .. "\"")
+                        end
+                    end
+                end
+            end
+
+            text = FuelRaw(train) .. "  ||  DIALS: " .. table.concat(dials, " | ")
+        end
 
         gaugeLabel.Text = text
         Dawn.Log("Event", "Fuel gauge: " .. text)
