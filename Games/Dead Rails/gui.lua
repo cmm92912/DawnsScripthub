@@ -11,8 +11,9 @@
 --   ESP    (rounds) items by kind (valuables, weapons, ammo, healing, fuel, other)
 --          from Workspace.RuntimeItems / ObjectModels, and enemies from
 --          Workspace.RuntimeEnemies / NightEnemies. Names + distance, optional boxes.
---   Round  train fuel / distance / time (read off the train's dials), your money,
---          and the run objectives from the objectives panel.
+--   HUD    (rounds) white text under the money counter: money, time, cycle (with the
+--          night type, from which night enemies are out), finish timer (10 min from
+--          joining), fuel (train gauge) and biome (closest baseplate).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -264,12 +265,15 @@ return function(tab)
         end
     end)
 
-    -- Round info: train, money, objectives ------------------------------------------
+    -- Round HUD -----------------------------------------------------------------------
+    -- White text under the game's money counter (mid-left): money, time, cycle,
+    -- finish timer, fuel, biome. Only during rounds.
 
-    local roundSection = ui.Section(list, "Round", 3, "DeadRails.Round", true)
-    local trainLabel = ui.Label(roundSection, "", 1, {Height = 34})
-    local moneyLabel = ui.Label(roundSection, "", 2)
-    local objectivesLabel = ui.Label(roundSection, "", 3, {Height = 60})
+    local FINISH_SECONDS = 600
+
+    if settings.HUD == nil then settings.HUD = true end
+
+    local LightingService = game:GetService("Lighting")
 
     local function FindTrain()
         for _, child in ipairs(Workspace:GetChildren()) do
@@ -280,13 +284,6 @@ return function(tab)
         end
 
         return nil
-    end
-
-    local function DialText(train, name)
-        local dial = train:FindFirstChild(name, true)
-        local label = dial and dial:FindFirstChildWhichIsA("TextLabel", true)
-
-        return label and Trim(label.Text) or nil
     end
 
     local function FuelPercent(train)
@@ -303,83 +300,178 @@ return function(tab)
         return math.floor(math.clamp(scale, 0, 1) * 100 + 0.5)
     end
 
-    local function RefreshRound()
-        local isRound = PlaceType() ~= "Lobby"
+    local function Clock()
+        local time = LightingService.ClockTime
+        local hours = math.floor(time)
+        local minutes = math.floor((time - hours) * 60)
+        local suffix = hours >= 12 and "PM" or "AM"
+        local shown = hours % 12
 
-        roundSection.Parent.Visible = isRound
+        if shown == 0 then shown = 12 end
 
-        if not isRound then
-            return
+        return ("%d:%02d %s"):format(shown, minutes, suffix), time
+    end
+
+    -- Night type from the night enemies that are out (Vampire, Werewolf...).
+    local function NightType()
+        local folder = Workspace:FindFirstChild("NightEnemies")
+        local counts = {}
+
+        for _, enemy in ipairs(folder and folder:GetChildren() or {}) do
+            local name = tostring(enemy:GetAttribute("EntityName") or enemy.Name):gsub("^Model_", "")
+            local kind = name:match("Vampire") and "Vampire" or name:match("Werewolf") and "Werewolf"
+                or name:match("Zombie") and "Zombie" or nil
+
+            if kind then
+                counts[kind] = (counts[kind] or 0) + 1
+            end
         end
 
-        local train = FindTrain()
+        local best, most = nil, 0
 
-        if train then
-            local fuel = FuelPercent(train)
-            local parts = {
-                "Train: " .. Pretty(train.Name) .. (train:GetAttribute("Stopped") and " (stopped)" or "")
-            }
-
-            if fuel then table.insert(parts, "Fuel ~" .. fuel .. "%") end
-
-            local distance = DialText(train, "DistanceDial")
-            local time = DialText(train, "TimeDial")
-
-            if distance and distance ~= "" then table.insert(parts, "Distance " .. distance) end
-            if time and time ~= "" then table.insert(parts, "Time " .. time) end
-
-            trainLabel.Text = table.concat(parts, "  ·  ")
-        else
-            trainLabel.Text = "Train: not found"
+        for kind, count in pairs(counts) do
+            if count > most then
+                best, most = kind, count
+            end
         end
 
-        local stats = LocalPlayer:FindFirstChild("leaderstats")
-        local money = stats and stats:FindFirstChild("Money")
-        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        local bondGui = playerGui and playerGui:FindFirstChild("BondGui")
-        local bonds = bondGui and bondGui:FindFirstChild("BondCount", true)
+        return best and (best .. " night") or "Normal night"
+    end
 
-        moneyLabel.Text = ("Money: $%s  ·  Bonds this run: %s"):format(
-            money and tostring(money.Value) or "?", bonds and Trim(bonds.Text) or "?")
+    -- Biome of the closest baseplate (each has a Biome attribute, e.g. BloodDesert).
+    local function Biome()
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local folder = Workspace:FindFirstChild("Baseplates")
 
-        -- Objectives panel: a goal label next to an "x/y" label.
-        local hud = playerGui and playerGui:FindFirstChild("ObjectivesHud")
-        local lines = {}
+        if not root or not folder then
+            return nil
+        end
 
-        if hud then
-            for _, holder in ipairs(hud:GetDescendants()) do
-                if holder:IsA("GuiObject") then
-                    local goal, count = nil, nil
+        local best, bestDistance = nil, math.huge
 
-                    for _, child in ipairs(holder:GetChildren()) do
-                        if child:IsA("TextLabel") then
-                            local text = Trim(child.Text)
+        for _, plate in ipairs(folder:GetChildren()) do
+            local biome = plate:GetAttribute("Biome")
 
-                            if text:match("^%d+/%d+$") then
-                                count = text
-                            elseif text ~= "" and text ~= "OBJECTIVES" then
-                                goal = goal or text
-                            end
-                        end
-                    end
+            if biome then
+                local ok, position = pcall(function() return plate:GetPivot().Position end)
 
-                    if goal and count then
-                        table.insert(lines, goal .. "  " .. count)
+                if ok then
+                    local offset = position - root.Position
+                    local distance = Vector2.new(offset.X, offset.Z).Magnitude
+
+                    if distance < bestDistance then
+                        best, bestDistance = biome, distance
                     end
                 end
             end
         end
 
-        objectivesLabel.Text = #lines > 0 and ("Objectives:\n" .. table.concat(lines, "\n"))
-            or "Objectives: none picked"
+        return best and tostring(best):gsub("(%l)(%u)", "%1 %2") or nil
+    end
+
+    local hud = nil
+    local hudWarned = false
+    local hudLines = {}
+    local HUD_ORDER = {"Money", "Time", "Cycle", "Finish", "Fuel", "Biome"}
+
+    local function BuildHud()
+        hud = Instance.new("ScreenGui")
+        hud.Name = "DawnsDeadRailsHud"
+        hud.ResetOnSpawn = false
+        hud.IgnoreGuiInset = true
+        hud.DisplayOrder = 5
+        hud.Parent = Dawn.GuiData.Screen:GetInstance().Parent
+
+        local frame = Instance.new("Frame")
+        frame.BackgroundTransparency = 1
+        frame.Position = UDim2.new(0, 22, 0.5, 48)
+        frame.Size = UDim2.fromOffset(320, 160)
+        frame.Parent = hud
+
+        local layout = Instance.new("UIListLayout")
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+        layout.Padding = UDim.new(0, 2)
+        layout.Parent = frame
+
+        for index, key in ipairs(HUD_ORDER) do
+            local label = Instance.new("TextLabel")
+            label.Name = key
+            label.BackgroundTransparency = 1
+            label.Size = UDim2.new(1, 0, 0, 22)
+            label.LayoutOrder = index
+            label.Font = Enum.Font.GothamBold
+            label.TextSize = 18
+            label.TextColor3 = Color3.new(1, 1, 1)
+            label.TextStrokeTransparency = 0.4
+            label.TextXAlignment = Enum.TextXAlignment.Left
+            label.Text = ""
+            label.Parent = frame
+
+            hudLines[key] = label
+        end
+    end
+
+    local function RefreshHud()
+        local show = settings.HUD and PlaceType() ~= "Lobby"
+
+        if not show then
+            if hud then
+                hud.Enabled = false
+            end
+
+            return
+        end
+
+        if not hud or not hud.Parent then
+            BuildHud()
+        end
+
+        hud.Enabled = true
+
+        local stats = LocalPlayer:FindFirstChild("leaderstats")
+        local money = stats and stats:FindFirstChild("Money")
+        local clockText, clock = Clock()
+        local isNight = clock < 6 or clock >= 18
+        local left = FINISH_SECONDS - Workspace.DistributedGameTime
+        local train = FindTrain()
+        local fuel = train and FuelPercent(train)
+
+        hudLines.Money.Text = "Money: $" .. (money and tostring(money.Value) or "?")
+        hudLines.Time.Text = "Time: " .. clockText
+        hudLines.Cycle.Text = "Cycle: " .. (isNight and NightType() or "Day")
+        hudLines.Finish.Text = left > 0
+            and ("Finish timer: %d:%02d"):format(math.floor(left / 60), math.floor(left % 60))
+            or "Finish timer: ready"
+        hudLines.Fuel.Text = "Fuel: " .. (fuel and (fuel .. "%") or "?")
+        hudLines.Biome.Text = "Biome: " .. (Biome() or "?")
     end
 
     task.spawn(function()
         while running do
-            pcall(RefreshRound)
-            task.wait(1)
+            local ok, err = pcall(RefreshHud)
+
+            if not ok and not hudWarned then
+                hudWarned = true
+                Dawn.Log("Warning", "Dead Rails HUD: " .. tostring(err))
+            end
+
+            task.wait(0.25)
         end
     end)
+
+    tab:Add(function()
+        if hud then
+            hud:Destroy()
+            hud = nil
+        end
+    end)
+
+    local hudSection = ui.Section(list, "Round HUD", 3, "DeadRails.Hud", true)
+
+    ui.Toggle(hudSection, "Show the round HUD (under your money)", settings, "HUD", 1, Save)
+    ui.Label(hudSection, "Money, time, cycle (day / night type), finish timer (10 min from joining "
+        .. "the round), fuel and biome.", 2, {Faded = true, Height = 34})
 
     -- ESP --------------------------------------------------------------------------
 
