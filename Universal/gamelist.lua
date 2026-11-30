@@ -17,6 +17,14 @@ return {
         PlaceIds = {893973440}
     },
 
+    {
+        Id = "BeAnSCPOrGuard",
+        Name = "Be an SCP or Guard",
+        Script = "Games/Be an SCP or Guard/main.lua",
+        PlaceIds = {121461214257813},
+        GameIds = {9655781693}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
