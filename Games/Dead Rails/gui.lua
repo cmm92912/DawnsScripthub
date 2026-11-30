@@ -549,9 +549,21 @@ return function(tab)
         local stats = LocalPlayer:FindFirstChild("leaderstats")
         local money = stats and stats:FindFirstChild("Money")
         local clockText, clock = Clock()
+        local train = FindTrain()
+
+        -- The game's own clock is the train's time dial ("12:00 PM"); the lighting
+        -- time is only how the sky looks. Use the dial when there is one.
+        local dial = train and DialText(train, "TimeDial")
+        local hour, minute, half = (dial or ""):match("(%d+):(%d+)%s*([AaPp])")
+
+        if hour then
+            hour = tonumber(hour) % 12 + ((half == "P" or half == "p") and 12 or 0)
+            clock = hour + tonumber(minute) / 60
+            clockText = dial
+        end
+
         local isNight = clock < 6 or clock >= 18
         local left = FINISH_SECONDS - Workspace.DistributedGameTime
-        local train = FindTrain()
         local fuel = train and FuelPercent(train)
 
         hudLines.Money.Text = "Money: $" .. (money and tostring(money.Value) or "?")
