@@ -442,7 +442,9 @@ end
 
 -- Universal
 
-Placeholder(layout:AddTop("Universal", "Main", "Main"), "Universal tools will go here.")
+local universalMain = layout:AddTop("Universal", "Main", "Main")
+
+Placeholder(universalMain, "More Universal tools will go here.")
 
 local espPage = layout:AddTop("Universal", "ESP", "ESP")
 local movementPage = layout:AddTop("Universal", "Movement", "Movement")
@@ -905,6 +907,26 @@ end
 -- (Dawn.Tools.AddProfile).
 
 Dawn.Tools = BuildTools(Dawn, toolsPage)
+
+-- Universal > Main: Reload Universal (same as re-running the loadstring:
+-- downloads the newest main.lua and updates in place).
+
+local reloadButton = UI.Button(universalMain.Frame, "Reload Universal", 1, function()
+    Log("Event", "Reloading Universal...")
+
+    -- Spawned: the reload replaces this copy, including this button.
+    task.spawn(function()
+        local ok, err = pcall(function()
+            Download("Universal/main.lua")()
+        end)
+
+        if not ok then
+            Log("Error", "Reload failed: " .. tostring(err))
+        end
+    end)
+end, 200)
+
+reloadButton:GetInstance().Name = "ReloadUniversal"
 
 -- Bring back what the previous copy had
 
