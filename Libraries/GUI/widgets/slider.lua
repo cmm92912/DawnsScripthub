@@ -38,6 +38,13 @@ function Slider.Create(renderer, parent, options)
 
     local formatter = options.Formatter
 
+    -- Clicking the value lets you type one. Typed values can go past the
+    -- slider (TypeMin / TypeMax, default = Min / Max); the knob just stays at
+    -- the edge.
+    local typeable = options.Typeable ~= false
+    local typeMin = math.min(options.TypeMin or minimum, minimum)
+    local typeMax = math.max(options.TypeMax or maximum, maximum)
+
     local function normalize(value)
         value = math.clamp(value, minimum, maximum)
 
@@ -49,7 +56,19 @@ function Slider.Create(renderer, parent, options)
         return math.clamp(value, minimum, maximum)
     end
 
-    local initialValue = normalize(
+    local function normalizeTyped(value)
+        return math.clamp(value, typeMin, typeMax)
+    end
+
+    local function normalizeAny(value)
+        if value < minimum or value > maximum then
+            return normalizeTyped(value)
+        end
+
+        return normalize(value)
+    end
+
+    local initialValue = normalizeAny(
         options.Value or minimum
     )
 
@@ -80,8 +99,8 @@ function Slider.Create(renderer, parent, options)
         function(value)
             return type(value) == "number"
                 and value == value
-                and value >= minimum
-                and value <= maximum
+                and value >= typeMin
+                and value <= typeMax
         end
     )
 
@@ -104,7 +123,7 @@ function Slider.Create(renderer, parent, options)
         ZIndex = instance.ZIndex + 1
     })
 
-    local valueLabel = renderer.Text(instance, {
+    local valueLabel = (typeable and renderer.TextBox or renderer.Text)(instance, {
         Name = "Value",
 
         Position = UDim2.fromScale(1, 0),
@@ -249,7 +268,9 @@ function Slider.Create(renderer, parent, options)
             currentKnobSize = knobSize + 4
         end
 
-        valueLabel.Text = formatValue(value)
+        if not (typeable and valueLabel:IsFocused()) then
+            valueLabel.Text = formatValue(value)
+        end
 
         animate(track, {
             BackgroundColor3 = trackColor,
@@ -317,6 +338,25 @@ function Slider.Create(renderer, parent, options)
     cleanup:Add(state:Connect(function(value, previous)
         component.OnChanged:Fire(value, previous)
     end))
+
+    if typeable then
+        valueLabel.ClearTextOnFocus = false
+
+        -- Show the plain number while typing; apply it on Enter or click-away.
+        component:Connect(valueLabel.Focused, function()
+            valueLabel.Text = string.format("%.10g", state:Get())
+        end)
+
+        component:Connect(valueLabel.FocusLost, function()
+            local number = tonumber((valueLabel.Text:gsub("[^%d%.%-eE]", "")))
+
+            if number and number == number and math.abs(number) < math.huge then
+                state:Set(normalizeTyped(number))
+            end
+
+            updateAppearance()
+        end)
+    end
 
     component:Connect(hitbox.InputBegan, function(input)
         if not component:IsEnabled() or dragging then
@@ -473,7 +513,7 @@ function Slider.Create(renderer, parent, options)
         )
 
         local success, message = state:Set(
-            normalize(value),
+            normalizeAny(value),
             silent
         )
 
@@ -494,6 +534,11 @@ function Slider.Create(renderer, parent, options)
 
     function component:GetRange()
         return minimum, maximum
+    end
+
+    -- What typing allows (wider than the slider).
+    function component:GetTypeRange()
+        return typeMin, typeMax
     end
 
     function component:SetRange(minValue, maxValue, silent)
