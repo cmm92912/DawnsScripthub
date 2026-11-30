@@ -1,28 +1,27 @@
+-- Dawn's Scriptbase
+-- Games/Flee The Facility/main.lua
+--
+-- Works two ways:
+--   From Universal (Other > Dawn native, or the game detector): Universal runs
+--   this file and passes itself in as `...`.
+--   On its own: this loads Universal first (or updates it if it's already
+--   running), then adds the Flee The Facility tab next to any game tabs
+--   that are already there.
 
-local BASE_URL = "https://raw.githubusercontent.com/cmm92912/DawnsScripthub/main/"
+local UNIVERSAL = "https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/Universal/main.lua"
 
-local function loadModule(path)
-    local source = game:HttpGet(BASE_URL .. path)
-    local chunk, err = loadstring(source)
+local Dawn = ...
 
-    if not chunk then
-        error("Dawn FTF: Failed to compile " .. path .. ": " .. tostring(err))
-    end
-
-    return chunk()
+if type(Dawn) ~= "table" or type(Dawn.AddGame) ~= "function" then
+    Dawn = loadstring(game:HttpGet(UNIVERSAL, true))()
 end
 
--- Shared libraries
-local GUI = loadModule("Libraries/GUI/init.lua")
+local BuildTab = Dawn.Fetch("Games/Flee The Facility/gui.lua")
 
--- Game components
-local createGUI = loadModule("Games/Flee%20The%20Facility/gui.lua")
+Dawn.AddGame({
+    Id = "FleeTheFacility", -- must match the Id in Universal/gamelist.lua
+    Name = "Flee The Facility",
+    Build = BuildTab
+})
 
--- Assemble and initialize
-local screen = createGUI(GUI)
-
-print("Dawn Flee The Facility loaded!")
-
-return {
-    GUI = screen,
-}
+return Dawn
