@@ -3,7 +3,9 @@
 -- Saves to the executor's workspace folder:
 --
 --   Dawn's Scripthub/
---       Settings.json      opacity, keybinds (always saved)
+--       Settings.json      opacity, keybinds, module modes, ESP settings
+--       Games/<GameId>.json   per-game settings (ESP team colors)
+--       Logs/              debug logs saved from Settings > Debug
 --       Saves/             for the save system (later)
 --
 -- If the executor has no file functions, everything still works; it just
@@ -80,6 +82,27 @@ return function()
         end
 
         return ok
+    end
+
+    -- Plain text (log files). Returns the full path, or nil if it couldn't write.
+    function api.WriteText(name, text)
+        if not supported then
+            return nil
+        end
+
+        local path = ROOT .. "/" .. name
+
+        local ok, err = pcall(function()
+            EnsureFolder(path:match("^(.*)/[^/]*$") or ROOT)
+            writefile(path, text)
+        end)
+
+        if not ok then
+            warn("[Scriptbase] Couldn't write " .. path .. ": " .. tostring(err))
+            return nil
+        end
+
+        return path
     end
 
     -- Keybinds hold EnumItems, which JSON can't store; these convert them.

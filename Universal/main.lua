@@ -145,6 +145,11 @@ local CreateGameTabs = Fetch("Universal/gametabs.lua")
 local GameList = Fetch("Universal/gamelist.lua")
 local CreateSettings = Fetch("Universal/settings.lua")
 local CreateStorage = Fetch("Universal/storage.lua")
+local CreateLogger = Fetch("Universal/logger.lua")
+local CreateModules = Fetch("Universal/modules.lua")
+local BuildActiveModules = Fetch("Universal/activemodules.lua")
+local BuildDebugTab = Fetch("Universal/debugtab.lua")
+local BuildESP = Fetch("Universal/esp.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -308,7 +313,7 @@ local Style = {
 -- Defined before anything is built, so even a copy that failed halfway through
 -- cleans up when its screen goes away.
 
-local GuiData, Games, Keybinds, keybindManager
+local GuiData, Games, Keybinds, keybindManager, Modules, Logger
 
 -- Universal features ("modules") give their connections/loops to this, so
 -- destroying the menu turns them all off.
@@ -322,6 +327,11 @@ local function DestroyCopy()
     end
 
     destroyed = true
+
+    -- Switch every module off first, so nothing keeps running.
+    if Modules then
+        pcall(Modules.Destroy)
+    end
 
     pcall(function()
         ModuleCleanup:Destroy()
@@ -351,10 +361,21 @@ local function DestroyCopy()
         end)
     end
 
+    if Logger then
+        pcall(Logger.Destroy)
+    end
+
     if Env[GLOBAL_NAME] == Dawn then
         Env[GLOBAL_NAME] = nil
     end
 end
+
+-- Debug log (Settings > Debug). Lines from the running copy carry over.
+Logger = CreateLogger({
+    Entries = Saved and type(Saved.LogEntries) == "table" and Saved.LogEntries or nil
+})
+
+local Log = Logger.Log
 
 -- Universal GUI
 
@@ -419,7 +440,9 @@ end
 
 Placeholder(layout:AddTop("Universal", "Main", "Main"), "Universal tools will go here.")
 
-for _, name in ipairs({"ESP", "Movement", "Misc"}) do
+local espPage = layout:AddTop("Universal", "ESP", "ESP")
+
+for _, name in ipairs({"Movement", "Misc"}) do
     Placeholder(layout:AddTop("Universal", name, name), name .. " tools will go here.")
 end
 
@@ -457,11 +480,49 @@ if Saved and type(Saved.Keybinds) == "table" then
     end
 end
 
+-- Config: settings that modules keep (Settings.json), and settings for this game
+-- only (Games/<GameId>.json). Each is a table of sections; call Save() after a change.
+
+local SaveSettings -- defined once Settings and Keybinds exist
+local SaveGameConfig
+
+local function NewConfig(data, save)
+    if type(data) ~= "table" then
+        data = {}
+    end
+
+    local config = {Data = data}
+
+    function config.Section(name)
+        if type(data[name]) ~= "table" then
+            data[name] = {}
+        end
+
+        return data[name]
+    end
+
+    function config.Save()
+        save()
+    end
+
+    return config
+end
+
+local GAME_FILE = "Games/" .. tostring(game.GameId) .. ".json"
+
+local Config = NewConfig(
+    (Saved and Saved.Config) or FileSettings.Config,
+    function() SaveSettings() end
+)
+
+local GameConfig = NewConfig(
+    (Saved and Saved.GameConfig) or Storage.Read(GAME_FILE),
+    function() SaveGameConfig() end
+)
+
 local initialOpacity = (Saved and Saved.Opacity)
     or (type(FileSettings.Opacity) == "number" and FileSettings.Opacity)
     or 0.65
-
-local SaveSettings -- defined once Settings and Keybinds exist
 
 -- Settings (gear button, bottom-left)
 
@@ -519,8 +580,23 @@ SaveSettings = function()
         Storage.Write("Settings.json", {
             Version = 1,
             Opacity = Settings.GetOpacity(),
-            Keybinds = keybindData
+            Keybinds = keybindData,
+            Config = Config.Data
         })
+    end)
+end
+
+local gameSaveToken = 0
+
+SaveGameConfig = function()
+    gameSaveToken = gameSaveToken + 1
+
+    local token = gameSaveToken
+
+    task.delay(0.5, function()
+        if token == gameSaveToken then
+            Storage.Write(GAME_FILE, GameConfig.Data)
+        end
     end)
 end
 
@@ -535,7 +611,46 @@ end
 GuiData.ToggleKeybind = Keybinds.Add("ToggleMenu", {
     Text = "Toggle menu",
     Default = DEFAULT_TOGGLE_KEY,
-    OnPress = ToggleMenu
+    OnPress = ToggleMenu,
+    AlwaysShow = true,
+    Order = 1
+})
+
+-- Modules
+
+Modules = CreateModules(GUI, {
+    Keybinds = Keybinds,
+    Config = Config,
+    Log = Log
+})
+
+-- Settings > Active Modules and Settings > Debug
+
+BuildActiveModules(GUI, Settings.ActivePage, {
+    Modules = Modules,
+    Style = Style
+})
+
+BuildDebugTab(GUI, Settings.DebugPage, {
+    Logger = Logger,
+    Storage = Storage,
+    Style = Style,
+    Config = Config
+})
+
+-- Universal > ESP
+
+local ESP = BuildESP(GUI, GuiData, espPage, {
+    Modules = Modules,
+    Config = Config,
+    GameConfig = GameConfig,
+    Style = Style,
+    Log = Log,
+    ScreenParent = GuiData.Screen:GetInstance().Parent,
+
+    AddCleanup = function(resource)
+        return ModuleCleanup:Add(resource)
+    end
 })
 
 -- Game list helpers
@@ -578,6 +693,7 @@ local changeListeners = {}
 
 Games = CreateGameTabs(GUI, GuiData, layout, {
     Dawn = Dawn,
+    Modules = Modules,
     Style = Style,
     Keybinds = Keybinds,
     Tracker = Tracker,
@@ -638,6 +754,10 @@ local function Export()
         Keybinds = Keybinds.Export(),
         Opacity = Settings.GetOpacity(),
         Side = Settings.GetReturnSide(),
+        ActiveModules = Modules.GetActiveIds(),
+        Config = Config.Data,
+        GameConfig = GameConfig.Data,
+        LogEntries = Logger.Entries,
         Tops = {}
     }
 
@@ -672,6 +792,21 @@ Dawn.Export = Export
 Dawn.Destroy = DestroyCopy
 Dawn.Settings = Settings
 Dawn.Storage = Storage
+Dawn.Modules = Modules
+Dawn.Config = Config
+Dawn.GameConfig = GameConfig
+Dawn.Log = Log
+Dawn.ESP = ESP
+
+-- Dawn.AddModule({Id, Name, Group, OnEnable, OnDisable, DefaultKey, Mode})
+-- Game scripts should use tab:AddModule instead, so the module belongs to the game.
+function Dawn.AddModule(definition)
+    return Modules.Add(definition)
+end
+
+function Dawn.CreateModuleRow(id, parent, rowOptions)
+    return Modules.CreateRow(id, parent, rowOptions)
+end
 
 -- For Universal features: anything given here is turned off when the menu is destroyed.
 function Dawn.AddCleanup(resource, method)
@@ -681,7 +816,11 @@ end
 -- Dawn.AddGame({Id = "MyGame", Name = "My Game", Build = function(tab) ... end})
 -- Adds a side tab for a game, or rebuilds it if that Id is already loaded.
 function Dawn.AddGame(definition)
-    return Games.Add(definition)
+    local tab = Games.Add(definition)
+
+    Log("Event", "Game tab added: " .. tostring(definition.Name or definition.Id))
+
+    return tab
 end
 
 function Dawn.RemoveGame(id)
@@ -754,6 +893,13 @@ if Saved and Saved.SettingsOpen then
     Settings.Open()
 end
 
-print("[Scriptbase] Universal " .. (Saved and "updated" or "loaded"))
+-- Modules that were on stay on through an update (not through Destroy menu).
+if Saved and type(Saved.ActiveModules) == "table" then
+    for _, id in ipairs(Saved.ActiveModules) do
+        Modules.SetEnabled(id, true)
+    end
+end
+
+Log("Event", "Universal " .. (Saved and "updated" or "loaded"))
 
 return Dawn

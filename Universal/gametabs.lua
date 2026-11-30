@@ -84,6 +84,29 @@ return function(GUI, GuiData, layout, Options)
             return selector
         end
 
+        -- A module that belongs to this game (shows in Active Modules under the
+        -- game's name, and is removed with the tab). definition: see modules.lua.
+        function tab:AddModule(definition)
+            local copy = table.clone(definition)
+
+            copy.Id = gameData.Id .. "." .. tostring(definition.Id)
+            copy.Group = gameData.Name
+            copy.GameId = gameData.Id
+
+            local module = Options.Modules.Add(copy)
+
+            gameData.Cleanup:Add(function()
+                Options.Modules.Remove(copy.Id)
+            end)
+
+            return module
+        end
+
+        -- The switch + keybind + Toggle/Hold row for one of this game's modules.
+        function tab:CreateModuleRow(moduleId, parent, rowOptions)
+            return Options.Modules.CreateRow(gameData.Id .. "." .. tostring(moduleId), parent, rowOptions)
+        end
+
         -- Connections, instances, threads, functions or anything with :Destroy().
         function tab:Add(resource, method)
             return gameData.Cleanup:Add(resource, method)

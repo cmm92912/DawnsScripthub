@@ -3,8 +3,10 @@
 -- The gear button (bottom-left) and the Settings pages it opens. While Settings
 -- is open the side tabs hide and the top tabs switch to Settings' own pages.
 --
---   Settings > Main          menu opacity, keybinds (keybinds.lua fills that part)
---   Settings > Danger Zone   destroy the menu
+--   Settings > Main            menu opacity, keybinds (keybinds.lua fills that part)
+--   Settings > Active Modules  activemodules.lua
+--   Settings > Debug           debugtab.lua
+--   Settings > Danger Zone     destroy the menu
 
 local SETTINGS_SIDE = "Settings"
 
@@ -58,6 +60,8 @@ return function(GUI, GuiData, layout, Options)
     layout:AddSide(SETTINGS_SIDE, "Settings", 2000, true)
 
     local mainPage = layout:AddTop(SETTINGS_SIDE, "Main", "Main")
+    local activePage = layout:AddTop(SETTINGS_SIDE, "ActiveModules", "Active Modules")
+    local debugPage = layout:AddTop(SETTINGS_SIDE, "Debug", "Debug")
     local dangerPage = layout:AddTop(SETTINGS_SIDE, "DangerZone", "Danger Zone")
 
     local function NewLabel(parent, text, order, size, font)
@@ -183,6 +187,8 @@ return function(GUI, GuiData, layout, Options)
 
     local api = {
         MainPage = mainPage,
+        ActivePage = activePage,
+        DebugPage = debugPage,
         DangerPage = dangerPage,
         Gear = gear
     }
