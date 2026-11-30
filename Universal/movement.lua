@@ -67,11 +67,10 @@ return function(GUI, page, Options)
         MaxZoom = 400,
         HoverControl = true,
         HoverSpeed = 20,
-        DanceTurnTime = 0.6,
-        DanceHoldTime = 0.5,
-        LaughTime = 0.9,
-        LaughHoldTime = 0.5,
-        LaughSnapCamera = true,
+        DanceTurnTime = 0.7,
+        DanceHoldTime = 0.2,
+        LaughTime = 0.35,
+        LaughHoldTime = 0.2,
         ClipStopEmote = true,
         ClipStrictCheck = true
     })
@@ -886,9 +885,9 @@ return function(GUI, page, Options)
     -- Macros for the R6 emote wall glitches. Each press (button or keybind) runs once.
     --   Dance clip: face the wall, press. Plays dance2; when the right foot lands,
     --               snaps 90 degrees left (like shift lock) and holds right.
-    --   Laugh clip: back against the wall (facing away), press. Plays laugh; when
-    --               the head is all the way back, shift lock snap + walk backwards
-    --               + jump in the same frame.
+    --   Laugh clip: face the wall, press. Plays laugh; when the head is all the way
+    --               back, turns 180 to face away + walks backwards into the wall +
+    --               jumps, all in the same frame.
 
     -- Roblox's default R6 emote animation ids. A game with a different emote under
     -- the same name is treated as "not identical" and the clip stops.
@@ -1088,22 +1087,14 @@ return function(GUI, page, Options)
                 root.CFrame = CFrame.lookAt(root.Position, root.Position + facing)
                 HoldMove(run, humanoid, root, facing, Unit(right), s.DanceHoldTime)
             else
-                -- Shift lock snap, back up and jump, all in the same frame.
-                local facing = startFacing
-
-                if s.LaughSnapCamera then
-                    local look = Flat(Workspace.CurrentCamera.CFrame.LookVector)
-
-                    if look.Magnitude > 0 then
-                        facing = look.Unit
-                    end
-                end
+                -- Instantly turn around (face away from the wall), then walk backwards
+                -- into the wall and jump, all in the same frame.
+                local facing = -startFacing
 
                 root.CFrame = CFrame.lookAt(root.Position, root.Position + facing)
                 humanoid.Jump = true
                 humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-                -- Backwards from where the player was facing (into the wall), not the camera.
-                HoldMove(run, humanoid, root, facing, Unit(-startFacing), s.LaughHoldTime)
+                HoldMove(run, humanoid, root, facing, Unit(startFacing), s.LaughHoldTime)
             end
 
             if run.Cancelled then
@@ -1320,7 +1311,7 @@ return function(GUI, page, Options)
     Row("AntiFling")
 
     -- Clips
-    ui.Label(contents.Clips, "R6 only. Dance: face the wall, press. Laugh: back against the wall, press. "
+    ui.Label(contents.Clips, "R6 only. Walk up to the wall (facing it) and press. "
         .. "Tune the timing if you don't go through.", NextOrder("Clips"), {Faded = true, Height = 46})
     ClipRow("DanceClip", "Dance clip (/e dance2)", "dance2")
     Slider("Clips", "Dance turn time (right foot lands)", "DanceTurnTime", {Min = 0.1, Max = 2, Step = 0.05})
@@ -1328,7 +1319,6 @@ return function(GUI, page, Options)
     ClipRow("LaughClip", "Laugh clip (/e laugh)", "laugh")
     Slider("Clips", "Laugh time (head all the way back)", "LaughTime", {Min = 0.1, Max = 3, Step = 0.05})
     Slider("Clips", "Laugh hold-back time", "LaughHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
-    ui.Toggle(contents.Clips, "Laugh: shift lock snap to camera", s, "LaughSnapCamera", NextOrder("Clips"))
     ui.Toggle(contents.Clips, "Stop the emote afterwards", s, "ClipStopEmote", NextOrder("Clips"))
     ui.Toggle(contents.Clips, "Only use the normal Roblox emotes", s, "ClipStrictCheck", NextOrder("Clips"))
 
