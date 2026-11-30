@@ -897,6 +897,8 @@ return function(GUI, page, Options)
         laugh = {["129423131"] = true}
     }
 
+    local DEFAULT_EMOTE = {dance2 = "182436842", laugh = "129423131"}
+
     local clipRun = nil
 
     local function AnimationNumber(id)
@@ -912,8 +914,19 @@ return function(GUI, page, Options)
         local animate = character:FindFirstChild("Animate")
         local holder = animate and animate:FindFirstChild(emote)
 
+        -- The normal R6 Animate script keeps the dance/laugh ids inside its code, not
+        -- as children, so most games have no holder. Use Roblox's default animation.
         if not holder then
-            return nil, "this game has no /e " .. emote .. " emote"
+            if not animate then
+                return nil, "your character has no Animate script, so emotes are off in this game"
+            end
+
+            local animation = Instance.new("Animation")
+
+            animation.Name = emote
+            animation.AnimationId = "rbxassetid://" .. DEFAULT_EMOTE[emote]
+
+            return animation
         end
 
         local animations = {}
