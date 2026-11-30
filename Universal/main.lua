@@ -798,6 +798,7 @@ local function Export()
     end
 
     state.SettingsOpen = Settings.IsOpen()
+    state.Visible = GuiData.Screen:IsVisible()
 
     pcall(function()
         state.Window = {
@@ -926,6 +927,12 @@ end
 
 if Saved and Saved.SettingsOpen then
     Settings.Open()
+end
+
+-- Updating doesn't pop the menu open: if it was closed, it stays closed
+-- (the restore icon shows instead). A fresh load always opens it.
+if Saved and Saved.Visible == false then
+    GuiData.Screen:Hide()
 end
 
 -- Modules that were on stay on through an update (not through Destroy menu).
