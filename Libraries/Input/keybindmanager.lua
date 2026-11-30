@@ -53,16 +53,22 @@ local function IsModifierDown(name)
     return false
 end
 
-local function ModifiersMatch(modifiers, exact)
+-- key: the bound key itself. If it's a modifier (a bare LeftShift bind),
+-- its own modifier group is skipped, or holding it would block the bind.
+local function ModifiersMatch(modifiers, exact, key)
     for name, required in pairs(modifiers) do
-        local down = IsModifierDown(name)
+        local isOwnKey = key ~= nil and table.find(ModifierKeys[name], key) ~= nil
 
-        if required and not down then
-            return false
-        end
+        if not isOwnKey then
+            local down = IsModifierDown(name)
 
-        if exact and down ~= required then
-            return false
+            if required and not down then
+                return false
+            end
+
+            if exact and down ~= required then
+                return false
+            end
         end
     end
 
@@ -119,19 +125,23 @@ function KeybindManager:_CanActivate(binding, processed)
         return false
     end
 
-    if processed and not binding.AllowProcessed then
+    local typing = UserInputService:GetFocusedTextBox() ~= nil
+
+    -- Typed keys arrive as processed; AllowWhileTyping lets them through.
+    if processed and not binding.AllowProcessed
+        and not (typing and binding.AllowWhileTyping) then
+
         return false
     end
 
-    if not binding.AllowWhileTyping
-        and UserInputService:GetFocusedTextBox() then
-
+    if typing and not binding.AllowWhileTyping then
         return false
     end
 
     return ModifiersMatch(
         binding.Modifiers,
-        binding.ExactModifiers
+        binding.ExactModifiers,
+        binding.Key
     )
 end
 
@@ -204,7 +214,8 @@ function KeybindManager:_ConnectEvents()
                     or binding.Key == key
                     or not ModifiersMatch(
                         binding.Modifiers,
-                        binding.ExactModifiers
+                        binding.ExactModifiers,
+                        binding.Key
                     ) then
 
                     table.insert(released, name)
