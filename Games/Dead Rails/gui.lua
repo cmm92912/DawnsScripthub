@@ -373,7 +373,7 @@ return function(tab)
     local hud = nil
     local hudWarned = false
     local hudLines = {}
-    local HUD_ORDER = {"Money", "Time", "Cycle", "Finish", "Fuel", "Biome"}
+    local HUD_ORDER = {"Money", "Time", "Cycle", "Finish", "Fuel", "Distance", "Biome"}
 
     local function BuildHud()
         hud = Instance.new("ScreenGui")
@@ -385,8 +385,9 @@ return function(tab)
 
         local frame = Instance.new("Frame")
         frame.BackgroundTransparency = 1
-        frame.Position = UDim2.new(0, 22, 0.5, 48)
-        frame.Size = UDim2.fromOffset(320, 160)
+        frame.AnchorPoint = Vector2.new(0, 0.5)
+        frame.Position = UDim2.new(0, 22, 0.5, 0)
+        frame.Size = UDim2.fromOffset(320, 7 * 24)
         frame.Parent = hud
 
         local layout = Instance.new("UIListLayout")
@@ -412,6 +413,29 @@ return function(tab)
         end
     end
 
+    -- The game's own money counter is hidden while ours is up.
+    local hiddenMoney = nil
+
+    local function HideGameMoney(hide)
+        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        local moneyGui = playerGui and playerGui:FindFirstChild("MoneyGui")
+
+        if hide and moneyGui and moneyGui:IsA("LayerCollector") and moneyGui.Enabled then
+            moneyGui.Enabled = false
+            hiddenMoney = moneyGui
+        elseif not hide and hiddenMoney then
+            pcall(function() hiddenMoney.Enabled = true end)
+            hiddenMoney = nil
+        end
+    end
+
+    local function DialText(train, name)
+        local dial = train:FindFirstChild(name, true)
+        local label = dial and dial:FindFirstChildWhichIsA("TextLabel", true)
+
+        return label and Trim(label.Text) or nil
+    end
+
     local function RefreshHud()
         local show = settings.HUD and PlaceType() ~= "Lobby"
 
@@ -420,8 +444,11 @@ return function(tab)
                 hud.Enabled = false
             end
 
+            HideGameMoney(false)
             return
         end
+
+        HideGameMoney(true)
 
         if not hud or not hud.Parent then
             BuildHud()
@@ -444,6 +471,10 @@ return function(tab)
             and ("Finish timer: %d:%02d"):format(math.floor(left / 60), math.floor(left % 60))
             or "Finish timer: ready"
         hudLines.Fuel.Text = "Fuel: " .. (fuel and (fuel .. "%") or "?")
+
+        local distance = train and DialText(train, "DistanceDial")
+
+        hudLines.Distance.Text = "Distance: " .. ((distance and distance ~= "") and distance or "?")
         hudLines.Biome.Text = "Biome: " .. (Biome() or "?")
     end
 
@@ -461,6 +492,8 @@ return function(tab)
     end)
 
     tab:Add(function()
+        HideGameMoney(false)
+
         if hud then
             hud:Destroy()
             hud = nil
@@ -469,9 +502,9 @@ return function(tab)
 
     local hudSection = ui.Section(list, "Round HUD", 3, "DeadRails.Hud", true)
 
-    ui.Toggle(hudSection, "Show the round HUD (under your money)", settings, "HUD", 1, Save)
+    ui.Toggle(hudSection, "Show the round HUD (replaces the money counter)", settings, "HUD", 1, Save)
     ui.Label(hudSection, "Money, time, cycle (day / night type), finish timer (10 min from joining "
-        .. "the round), fuel and biome.", 2, {Faded = true, Height = 34})
+        .. "the round), fuel, train distance and biome.", 2, {Faded = true, Height = 34})
 
     -- ESP --------------------------------------------------------------------------
 
