@@ -69,7 +69,9 @@ end
 
 -- "navy_revolver" -> "Navy Revolver"
 local function Pretty(name)
-    return (name:gsub("^Model_", ""):gsub("_", " "):gsub("(%a)([%w]*)", function(first, rest)
+    name = tostring(name):gsub("^Model_", ""):gsub("_", " "):gsub("(%l)(%u)", "%1 %2")
+
+    return (name:gsub("(%a)([%w']*)", function(first, rest)
         return first:upper() .. rest
     end))
 end
@@ -286,6 +288,24 @@ return function(tab)
         return nil
     end
 
+    -- Raw readings off the fuel gauge, to work out which one moves with fuel.
+    local function FuelRaw(train)
+        local fuel = train:FindFirstChild("Fuel", true)
+        local parts = {}
+
+        for _, child in ipairs(fuel and fuel:GetDescendants() or {}) do
+            if child:IsA("GuiObject") then
+                local text = child:IsA("TextLabel") and (" text=\"" .. Trim(child.Text) .. "\"") or ""
+
+                table.insert(parts, ("%s rot=%.1f size=%.2f,%.2f pos=%.2f,%.2f%s"):format(
+                    child.Name, child.Rotation, child.Size.X.Scale, child.Size.Y.Scale,
+                    child.Position.X.Scale, child.Position.Y.Scale, text))
+            end
+        end
+
+        return table.concat(parts, " | ")
+    end
+
     local function FuelPercent(train)
         local fuel = train:FindFirstChild("Fuel", true)
         local gauge = fuel and fuel:FindFirstChild("Gauge", true)
@@ -312,15 +332,59 @@ return function(tab)
         return ("%d:%02d %s"):format(shown, minutes, suffix), time
     end
 
-    -- Night type from the night enemies that are out (Vampire, Werewolf...).
-    local function NightType()
+    -- Weather / night type: the lighting preset (ReplicatedStorage.Assets.
+    -- LightingPresets.<Name>.Day/Night) closest to the current lighting.
+    local PRESET_KEYS = {"Ambient", "OutdoorAmbient", "ColorShift_Top"}
+
+    local function ColorDistance(a, b)
+        if typeof(a) ~= "Color3" or typeof(b) ~= "Color3" then
+            return 0
+        end
+
+        return math.abs(a.R - b.R) + math.abs(a.G - b.G) + math.abs(a.B - b.B)
+    end
+
+    local function CurrentPreset(isNight)
+        local assets = ReplicatedStorage:FindFirstChild("Assets")
+        local presets = assets and assets:FindFirstChild("LightingPresets")
+
+        if not presets then
+            return nil
+        end
+
+        local best, bestScore = nil, math.huge
+
+        for _, folder in ipairs(presets:GetChildren()) do
+            local config = folder:IsA("Folder") and folder:FindFirstChild(isNight and "Night" or "Day")
+
+            if config then
+                local score = math.abs((config:GetAttribute("Brightness") or 0) - LightingService.Brightness) * 0.3
+
+                for _, key in ipairs(PRESET_KEYS) do
+                    local ok, value = pcall(function() return LightingService[key] end)
+
+                    if ok then
+                        score = score + ColorDistance(config:GetAttribute(key), value)
+                    end
+                end
+
+                if score < bestScore then
+                    best, bestScore = folder.Name, score
+                end
+            end
+        end
+
+        return best and Pretty(best) or nil
+    end
+
+    -- Fallback: which night enemies are out.
+    local function EnemyNightType()
         local folder = Workspace:FindFirstChild("NightEnemies")
         local counts = {}
 
         for _, enemy in ipairs(folder and folder:GetChildren() or {}) do
-            local name = tostring(enemy:GetAttribute("EntityName") or enemy.Name):gsub("^Model_", "")
-            local kind = name:match("Vampire") and "Vampire" or name:match("Werewolf") and "Werewolf"
-                or name:match("Zombie") and "Zombie" or nil
+            local name = tostring(enemy:GetAttribute("EntityName") or enemy.Name)
+            local kind = name:match("Vampire") and "Vampire" or name:match("Werewolf") and "Werewolf" or nil
 
             if kind then
                 counts[kind] = (counts[kind] or 0) + 1
@@ -335,7 +399,17 @@ return function(tab)
             end
         end
 
-        return best and (best .. " night") or "Normal night"
+        return best
+    end
+
+    local function CycleText(isNight)
+        local preset = CurrentPreset(isNight)
+
+        if isNight then
+            return "Night (" .. (preset or EnemyNightType() or "Normal") .. ")"
+        end
+
+        return preset and ("Day (" .. preset .. ")") or "Day"
     end
 
     -- Biome of the closest baseplate (each has a Biome attribute, e.g. BloodDesert).
@@ -466,7 +540,7 @@ return function(tab)
 
         hudLines.Money.Text = "Money: $" .. (money and tostring(money.Value) or "?")
         hudLines.Time.Text = "Time: " .. clockText
-        hudLines.Cycle.Text = "Cycle: " .. (isNight and NightType() or "Day")
+        hudLines.Cycle.Text = "Cycle: " .. CycleText(isNight)
         hudLines.Finish.Text = left > 0
             and ("Finish timer: %d:%02d"):format(math.floor(left / 60), math.floor(left % 60))
             or "Finish timer: ready"
@@ -503,46 +577,65 @@ return function(tab)
     local hudSection = ui.Section(list, "Round HUD", 3, "DeadRails.Hud", true)
 
     ui.Toggle(hudSection, "Show the round HUD (replaces the money counter)", settings, "HUD", 1, Save)
+
+    local gaugeLabel = ui.Label(hudSection, "", 10, {Faded = true, Height = 60})
+
+    ui.Button(hudSection, "Read fuel gauge (for fixing Fuel %)", 11, function()
+        local train = FindTrain()
+        local text = train and FuelRaw(train) or "no train found"
+
+        gaugeLabel.Text = text
+        Dawn.Log("Event", "Fuel gauge: " .. text)
+
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, text)
+        end
+    end)
     ui.Label(hudSection, "Money, time, cycle (day / night type), finish timer (10 min from joining "
         .. "the round), fuel, train distance and biome.", 2, {Faded = true, Height = 34})
 
     -- ESP --------------------------------------------------------------------------
-    -- Everything gets chams (Highlight), a dot and its name under the dot, all in its
-    -- color. Classes: Hostile (red), Neutral (grey, animals that don't attack),
-    -- Items (white), Train, Players. Each type (e.g. "Runner Zombie", "Coal") can have
-    -- its own color; otherwise it uses its class color.
-    -- Roblox only draws 31 chams at once, so by default only hostiles, the train and
-    -- players get them (closest first); items and neutrals get the dot + name only.
+    -- Every thing gets a dot with its name under it (and chams for the classes that
+    -- have them on), all in its color.
+    --   Classes: Hostile (red), Neutral (grey), Dead (pink), Items (white), Train,
+    --   Players. Each type ("Runner", "Coal"...) can be unchecked or given its own
+    --   color; the lists come from the game's own libraries (Assets.NPCs and
+    --   Assets.ObjectModels), so everything is there before it spawns.
+    --   A class's switch hides the whole class but keeps its checks.
+    -- Roblox draws 31 chams at most, so they go to the closest things first.
 
-    local CLASSES = {"Hostile", "Neutral", "Items", "Train", "Players"}
+    local CLASSES = {"Hostile", "Neutral", "Dead", "Items", "Train", "Players"}
+    local LISTED = {Hostile = true, Neutral = true, Dead = true, Items = true}
 
     local CLASS_DEFAULTS = {
         Hostile = "FF3B3B",
         Neutral = "A0A0A0",
+        Dead = "FF6EC7",
         Items = "FFFFFF",
         Train = "FFA531",
         Players = "4FC3FF"
     }
 
-    local CHAM_PRIORITY = {Train = 1, Players = 2, Hostile = 3, Neutral = 4, Items = 5}
+    local CHAM_PRIORITY = {Players = 1, Hostile = 2, Neutral = 3, Dead = 4, Items = 5, Train = 6}
 
-    -- Animals and other things that don't attack you.
+    -- Things that don't attack you.
     local NEUTRAL_WORDS = {"horse", "unicorn", "cow", "deer", "chicken", "sheep", "goat", "pig",
-        "rabbit", "bunny", "mule", "donkey", "ox", "buffalo", "bison", "elk", "moose", "fox", "squirrel"}
+        "rabbit", "bunny", "mule", "donkey", "buffalo", "bison", "elk", "moose", "fox", "squirrel",
+        "turret soldier", "soldier", "newspaper", "merchant", "trader", "banker", "shopkeeper"}
 
-    if type(settings.Esp2) ~= "table" then settings.Esp2 = {} end
+    if type(settings.Esp3) ~= "table" then settings.Esp3 = {} end
 
-    local esp = settings.Esp2
+    local esp = settings.Esp3
 
     if type(esp.ClassColors) ~= "table" then esp.ClassColors = {} end
     if type(esp.TypeColors) ~= "table" then esp.TypeColors = {} end
+    if type(esp.Unchecked) ~= "table" then esp.Unchecked = {} end
     if type(esp.MaxDistance) ~= "number" then esp.MaxDistance = 2000 end
     if type(esp.MaxChams) ~= "number" then esp.MaxChams = 31 end
     if esp.ShowDistance == nil then esp.ShowDistance = true end
 
-    -- Which classes get chams (Roblox only draws 31): hostiles and players.
     if type(esp.Chams) ~= "table" then
-        esp.Chams = {Hostile = true, Neutral = false, Items = false, Train = false, Players = true}
+        esp.Chams = {Hostile = true, Neutral = false, Dead = false, Items = false, Train = false, Players = true}
     end
 
     for class, hex in pairs(CLASS_DEFAULTS) do
@@ -555,10 +648,16 @@ return function(tab)
         return ok and color or Color3.fromHex(fallback or "FFFFFF")
     end
 
-    local function ColorFor(class, typeName)
-        local custom = esp.TypeColors[class .. "/" .. typeName]
+    local function Key(class, typeName)
+        return class .. "/" .. typeName
+    end
 
-        return Hex(custom or esp.ClassColors[class], CLASS_DEFAULTS[class])
+    local function ColorFor(class, typeName)
+        return Hex(esp.TypeColors[Key(class, typeName)] or esp.ClassColors[class], CLASS_DEFAULTS[class])
+    end
+
+    local function IsChecked(class, typeName)
+        return not esp.Unchecked[Key(class, typeName)]
     end
 
     local function IsNeutralName(name)
@@ -574,8 +673,70 @@ return function(tab)
     end
 
     local function TypeName(model)
-        return Pretty(tostring(model:GetAttribute("EntityName") or model.Name))
+        return Pretty(model:GetAttribute("EntityName") or model.Name)
     end
+
+    local function IsDead(model)
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+
+        if humanoid then
+            return humanoid.Health <= 0 or humanoid:GetState() == Enum.HumanoidStateType.Dead
+        end
+
+        -- No humanoid left: a ragdolled body.
+        return model:FindFirstChild("RagdollConstraint", true) ~= nil
+    end
+
+    -- Every type the game has, from its own libraries -------------------------------
+
+    local typeLists = {Hostile = {}, Neutral = {}, Dead = {}, Items = {}}
+    local typeSet = {}
+    local onNewType = nil
+
+    local function AddType(class, typeName)
+        local key = Key(class, typeName)
+
+        if typeSet[key] or not typeLists[class] then
+            return
+        end
+
+        typeSet[key] = true
+        table.insert(typeLists[class], typeName)
+        table.sort(typeLists[class])
+
+        if onNewType then
+            pcall(onNewType, class)
+        end
+    end
+
+    local function AddEntityType(typeName)
+        AddType(IsNeutralName(typeName) and "Neutral" or "Hostile", typeName)
+        AddType("Dead", typeName)
+    end
+
+    local function LoadLibraries()
+        local assets = ReplicatedStorage:FindFirstChild("Assets")
+
+        -- Items: every model in ObjectModels that isn't inside another model.
+        local objects = assets and assets:FindFirstChild("ObjectModels")
+
+        for _, model in ipairs(objects and objects:GetDescendants() or {}) do
+            if model:IsA("Model") and not model.Parent:IsA("Model") then
+                AddType("Items", Pretty(model.Name))
+            end
+        end
+
+        -- Entities: NPC models (with a Humanoid) anywhere under Assets.NPCs.
+        local npcs = assets and assets:FindFirstChild("NPCs")
+
+        for _, model in ipairs(npcs and npcs:GetDescendants() or {}) do
+            if model:IsA("Model") and model:FindFirstChildOfClass("Humanoid") then
+                AddEntityType(TypeName(model))
+            end
+        end
+    end
+
+    pcall(LoadLibraries)
 
     -- Finding things -------------------------------------------------------------------
 
@@ -596,14 +757,22 @@ return function(tab)
 
     local enabled = {}
 
-    -- Returns {Model, Class, Type} for everything ESP should show right now.
     local function Collect()
         local found = {}
         local seen = {}
 
         local function Add(model, class, typeName)
-            if not seen[model] and enabled[class] then
-                seen[model] = true
+            if seen[model] then
+                return
+            end
+
+            seen[model] = true
+
+            if LISTED[class] then
+                AddType(class, typeName)
+            end
+
+            if enabled[class] and (not LISTED[class] or IsChecked(class, typeName)) then
                 table.insert(found, {Model = model, Class = class, Type = typeName})
             end
         end
@@ -621,16 +790,17 @@ return function(tab)
                 return
             end
 
-            local humanoid = model:FindFirstChildOfClass("Humanoid")
-
-            if humanoid and humanoid.Health <= 0 then
-                return
-            end
-
             local typeName = TypeName(model)
-            local class = IsNeutralName(typeName) and "Neutral" or "Hostile"
 
-            Add(model, class, typeName)
+            if IsDead(model) then
+                Add(model, "Dead", typeName)
+            else
+                if not typeSet[Key("Hostile", typeName)] and not typeSet[Key("Neutral", typeName)] then
+                    AddEntityType(typeName)
+                end
+
+                Add(model, typeSet[Key("Neutral", typeName)] and "Neutral" or "Hostile", typeName)
+            end
         end
 
         for _, folderName in ipairs(ENTITY_FOLDERS) do
@@ -641,7 +811,7 @@ return function(tab)
             end
         end
 
-        -- Loose creatures (animals etc.) sitting straight in Workspace.
+        -- Loose creatures (animals etc.) straight in Workspace or a baseplate's Animals.
         for _, child in ipairs(Workspace:GetChildren()) do
             if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") and not playerCharacters[child] then
                 AddEntity(child)
@@ -677,7 +847,6 @@ return function(tab)
 
     local espScreen = nil
     local espMarks = {}
-    local onTypeSeen = nil
 
     local function EspHolder()
         if not espScreen or not espScreen.Parent then
@@ -765,8 +934,6 @@ return function(tab)
         end
     end
 
-    local knownTypes = {}
-
     local function EspStep()
         local found = Collect()
         local current = {}
@@ -779,19 +946,8 @@ return function(tab)
                 table.insert(list, entry)
                 current[entry.Model] = true
             end
-
-            local key = entry.Class .. "/" .. entry.Type
-
-            if not knownTypes[key] then
-                knownTypes[key] = true
-
-                if onTypeSeen then
-                    pcall(onTypeSeen, entry.Class, entry.Type)
-                end
-            end
         end
 
-        -- Closest (by class priority first) get chams.
         table.sort(list, function(a, b)
             local pa, pb = CHAM_PRIORITY[a.Class], CHAM_PRIORITY[b.Class]
 
@@ -881,13 +1037,6 @@ return function(tab)
 
             OnDisable = function()
                 enabled[class] = false
-
-                for model, mark in pairs(espMarks) do
-                    if mark and model then
-                        RemoveMark(model)
-                    end
-                end
-
                 UpdateEspLoop()
             end
         })
@@ -907,28 +1056,334 @@ return function(tab)
     -- ESP page ---------------------------------------------------------------------------
 
     local GUI = tab.GUI
+    local style = Dawn.Style
     local espPage = tab:AddTop("ESP", "ESP")
     local espList = ui.ScrollPage(espPage, "DeadRailsESP")
 
     local CLASS_TEXT = {
-        Hostile = "Hostile entities (zombies, outlaws, gunners...)",
-        Neutral = "Neutral entities (horses, unicorns...)",
+        Hostile = "Hostile (zombies, outlaws, vampires...)",
+        Neutral = "Neutral (horses, unicorns, turret soldiers...)",
+        Dead = "Dead (bodies)",
         Items = "Items",
         Train = "Train",
         Players = "Players"
     }
 
-    local typeSections = {}
-    local typeOrders = {}
+    local refreshers = {}
+
+    local function NewButton(parent, text, order, onClick)
+        return ui.Button(parent, text, order, onClick)
+    end
+
+    -- The checklist dropdown for one class.
+    local function BuildChecklist(class, section)
+        local open = false
+        local filter = ""
+        local selected = nil
+
+        local header = NewButton(section, "", 5, nil)
+        local body = Instance.new("Frame")
+        body.Name = "Checklist"
+        body.BackgroundTransparency = 1
+        body.Size = UDim2.new(1, 0, 0, 0)
+        body.AutomaticSize = Enum.AutomaticSize.Y
+        body.LayoutOrder = 6
+        body.Visible = false
+        body.Parent = section
+
+        local bodyLayout = Instance.new("UIListLayout")
+        bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        bodyLayout.Padding = UDim.new(0, 2)
+        bodyLayout.Parent = body
+
+        -- Details for the right-clicked type.
+        local detail = Instance.new("Frame")
+        detail.Name = "Detail"
+        detail.BackgroundTransparency = 1
+        detail.Size = UDim2.new(1, 0, 0, 0)
+        detail.AutomaticSize = Enum.AutomaticSize.Y
+        detail.LayoutOrder = 4
+        detail.Visible = false
+        detail.Parent = section
+
+        local detailLayout = Instance.new("UIListLayout")
+        detailLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        detailLayout.Padding = UDim.new(0, 4)
+        detailLayout.Parent = detail
+
+        local detailTitle = ui.Label(detail, "", 1, {Bold = true})
+        local detailPicker = GUI.CreateWidget("ColorPicker", detail, {
+            Name = "TypeColor",
+            Text = "Color",
+            Value = Color3.new(1, 1, 1),
+            Size = UDim2.new(1, 0, 0, 34),
+            LayoutOrder = 2
+        })
+        local detailCheck = NewButton(detail, "", 3, nil)
+        local detailRow = Instance.new("Frame")
+        detailRow.BackgroundTransparency = 1
+        detailRow.Size = UDim2.new(1, 0, 0, 32)
+        detailRow.LayoutOrder = 4
+        detailRow.Parent = detail
+
+        local detailReset = GUI.CreateWidget("Button", detailRow, {
+            Name = "UseClass",
+            Text = "Use class color",
+            Size = UDim2.new(0.5, -3, 1, 0)
+        })
+        local detailClose = GUI.CreateWidget("Button", detailRow, {
+            Name = "Close",
+            Text = "Close",
+            Position = UDim2.new(0.5, 3, 0, 0),
+            Size = UDim2.new(0.5, -3, 1, 0)
+        })
+
+        local search = Instance.new("TextBox")
+        search.Name = "Search"
+        search.Size = UDim2.new(1, 0, 0, 28)
+        search.LayoutOrder = 0
+        search.BackgroundColor3 = style.Fill
+        search.BackgroundTransparency = 0.2
+        search.BorderSizePixel = 0
+        search.Font = Enum.Font.GothamMedium
+        search.TextSize = 13
+        search.TextColor3 = style.Text
+        search.PlaceholderText = "Search..."
+        search.Text = ""
+        search.ClearTextOnFocus = false
+        search.Parent = body
+
+        local searchCorner = Instance.new("UICorner")
+        searchCorner.CornerRadius = UDim.new(0, 6)
+        searchCorner.Parent = search
+
+        local rowFrames = {}
+
+        local function CheckedCount()
+            local count = 0
+
+            for _, typeName in ipairs(typeLists[class]) do
+                if IsChecked(class, typeName) then
+                    count = count + 1
+                end
+            end
+
+            return count
+        end
+
+        local function RefreshHeader()
+            header:SetText(("%s  Types: %d / %d checked"):format(open and "-" or "+",
+                CheckedCount(), #typeLists[class]))
+        end
+
+        local function RefreshDetail()
+            if not selected then
+                detail.Visible = false
+                return
+            end
+
+            detail.Visible = true
+            detailTitle.Text = selected
+            detailPicker:SetValue(ColorFor(class, selected), true)
+            detailCheck:SetText(IsChecked(class, selected) and "[x] Shown in ESP (click to hide)"
+                or "[  ] Hidden from ESP (click to show)")
+        end
+
+        local function RowText(typeName)
+            return (IsChecked(class, typeName) and "[x]  " or "[  ]  ") .. typeName
+        end
+
+        local function Rebuild()
+            for _, row in pairs(rowFrames) do
+                row:Destroy()
+            end
+
+            table.clear(rowFrames)
+
+            if not open then
+                return
+            end
+
+            local lowered = filter:lower()
+
+            for index, typeName in ipairs(typeLists[class]) do
+                if lowered == "" or typeName:lower():find(lowered, 1, true) then
+                    local row = Instance.new("TextButton")
+                    row.Name = "Type_" .. typeName
+                    row.Size = UDim2.new(1, 0, 0, 24)
+                    row.LayoutOrder = index
+                    row.BackgroundColor3 = style.Fill
+                    row.BackgroundTransparency = 0.5
+                    row.BorderSizePixel = 0
+                    row.AutoButtonColor = true
+                    row.Font = Enum.Font.GothamMedium
+                    row.TextSize = 13
+                    row.TextXAlignment = Enum.TextXAlignment.Left
+                    row.TextColor3 = ColorFor(class, typeName)
+                    row.Text = "  " .. RowText(typeName)
+                    row.Parent = body
+
+                    row.MouseButton1Click:Connect(function()
+                        local key = Key(class, typeName)
+
+                        esp.Unchecked[key] = IsChecked(class, typeName) and true or nil
+                        row.Text = "  " .. RowText(typeName)
+                        Save()
+                        RefreshHeader()
+
+                        if selected == typeName then
+                            RefreshDetail()
+                        end
+                    end)
+
+                    row.MouseButton2Click:Connect(function()
+                        selected = typeName
+                        RefreshDetail()
+                    end)
+
+                    rowFrames[typeName] = row
+                end
+            end
+        end
+
+        header.OnClick:Connect(function()
+            open = not open
+            body.Visible = open
+            RefreshHeader()
+            Rebuild()
+        end)
+
+        search:GetPropertyChangedSignal("Text"):Connect(function()
+            filter = search.Text
+            Rebuild()
+        end)
+
+        detailPicker.OnChanged:Connect(function(color)
+            if selected then
+                esp.TypeColors[Key(class, selected)] = color:ToHex()
+                Save()
+
+                if rowFrames[selected] then
+                    rowFrames[selected].TextColor3 = color
+                end
+            end
+        end)
+
+        detailCheck.OnClick:Connect(function()
+            if selected then
+                local key = Key(class, selected)
+
+                esp.Unchecked[key] = IsChecked(class, selected) and true or nil
+                Save()
+                RefreshDetail()
+                RefreshHeader()
+
+                if rowFrames[selected] then
+                    rowFrames[selected].Text = "  " .. RowText(selected)
+                end
+            end
+        end)
+
+        detailReset.OnClick:Connect(function()
+            if selected then
+                esp.TypeColors[Key(class, selected)] = nil
+                Save()
+                RefreshDetail()
+
+                if rowFrames[selected] then
+                    rowFrames[selected].TextColor3 = ColorFor(class, selected)
+                end
+            end
+        end)
+
+        detailClose.OnClick:Connect(function()
+            selected = nil
+            RefreshDetail()
+        end)
+
+        local resetRow = Instance.new("Frame")
+        resetRow.BackgroundTransparency = 1
+        resetRow.Size = UDim2.new(1, 0, 0, 32)
+        resetRow.LayoutOrder = 7
+        resetRow.Parent = section
+
+        local resetChecks = GUI.CreateWidget("Button", resetRow, {
+            Name = "ResetChecks",
+            Text = "Reset checks",
+            Size = UDim2.new(0.5, -3, 1, 0)
+        })
+        local resetColors = GUI.CreateWidget("Button", resetRow, {
+            Name = "ResetColors",
+            Text = "Reset colors",
+            Position = UDim2.new(0.5, 3, 0, 0),
+            Size = UDim2.new(0.5, -3, 1, 0)
+        })
+
+        resetChecks.OnClick:Connect(function()
+            for key in pairs(esp.Unchecked) do
+                if key:sub(1, #class + 1) == class .. "/" then
+                    esp.Unchecked[key] = nil
+                end
+            end
+
+            Save()
+            RefreshHeader()
+            RefreshDetail()
+            Rebuild()
+        end)
+
+        resetColors.OnClick:Connect(function()
+            for key in pairs(esp.TypeColors) do
+                if key:sub(1, #class + 1) == class .. "/" then
+                    esp.TypeColors[key] = nil
+                end
+            end
+
+            Save()
+            RefreshDetail()
+            Rebuild()
+        end)
+
+        RefreshHeader()
+
+        -- New types (spawned things the library didn't have) show up live.
+        refreshers[class] = function()
+            RefreshHeader()
+
+            if open then
+                Rebuild()
+            end
+        end
+
+        return {
+            Rows = rowFrames,
+            Header = header,
+            Open = function()
+                if not open then
+                    open = true
+                    body.Visible = true
+                    RefreshHeader()
+                    Rebuild()
+                end
+            end,
+            Select = function(typeName)
+                selected = typeName
+                RefreshDetail()
+            end,
+            Detail = detail
+        }
+    end
+
+    local checklists = {}
 
     for index, class in ipairs(CLASSES) do
-        local section = ui.Section(espList, class, index, "DeadRails.ESP." .. class, index <= 3)
+        local section = ui.Section(espList, class, index, "DeadRails.ESP." .. class, index <= 2)
 
         tab:CreateModuleRow("ESP." .. class, section, {Text = CLASS_TEXT[class], LayoutOrder = 1})
 
         local picker = GUI.CreateWidget("ColorPicker", section, {
             Name = class .. "Color",
-            Text = "Class color (everything below uses it unless changed)",
+            Text = "Class color",
             Value = Hex(esp.ClassColors[class], CLASS_DEFAULTS[class]),
             Size = UDim2.new(1, 0, 0, 34),
             LayoutOrder = 2
@@ -937,70 +1392,22 @@ return function(tab)
         picker.OnChanged:Connect(function(color)
             esp.ClassColors[class] = color:ToHex()
             Save()
+
+            if refreshers[class] then
+                refreshers[class]()
+            end
         end)
 
         ui.Toggle(section, "Chams", esp.Chams, class, 3, Save)
 
-        if class ~= "Train" and class ~= "Players" then
-            ui.Label(section, "Types show up here once they've been seen:", 4, {Faded = true})
+        if LISTED[class] then
+            checklists[class] = BuildChecklist(class, section)
         end
-
-        typeSections[class] = section
-        typeOrders[class] = 10
     end
 
-    -- A color row per type, added the first time that type is seen.
-    onTypeSeen = function(class, typeName)
-        if class == "Train" or class == "Players" then
-            return
-        end
-
-        local section = typeSections[class]
-        local key = class .. "/" .. typeName
-
-        typeOrders[class] = typeOrders[class] + 1
-
-        local row = Instance.new("Frame")
-        row.Name = "Type_" .. typeName
-        row.BackgroundTransparency = 1
-        row.Size = UDim2.new(1, 0, 0, 34)
-        row.LayoutOrder = typeOrders[class]
-        row.Parent = section
-
-        local picker = GUI.CreateWidget("ColorPicker", row, {
-            Name = "Color",
-            Text = typeName,
-            Value = ColorFor(class, typeName),
-            Size = UDim2.new(1, -96, 1, 0)
-        })
-
-        local reset = GUI.CreateWidget("Button", row, {
-            Name = "UseClass",
-            Text = "Class color",
-            Position = UDim2.new(1, -90, 0, 2),
-            Size = UDim2.fromOffset(90, 30),
-            TextSize = 12
-        })
-
-        picker.OnChanged:Connect(function(color)
-            esp.TypeColors[key] = color:ToHex()
-            Save()
-        end)
-
-        reset.OnClick:Connect(function()
-            esp.TypeColors[key] = nil
-            picker:SetValue(ColorFor(class, typeName), true)
-            Save()
-        end)
-    end
-
-    -- Types with a saved custom color show up right away.
-    for key in pairs(esp.TypeColors) do
-        local class, typeName = key:match("^(%a+)/(.+)$")
-
-        if class and typeSections[class] and not knownTypes[key] then
-            knownTypes[key] = true
-            pcall(onTypeSeen, class, typeName)
+    onNewType = function(class)
+        if refreshers[class] then
+            refreshers[class]()
         end
     end
 
@@ -1009,8 +1416,122 @@ return function(tab)
     ui.Slider(settingsSection, "Max distance", esp, "MaxDistance", 1, {Min = 50, Max = 5000, TypeMax = 100000}, Save)
     ui.Slider(settingsSection, "Max chams (Roblox draws 31 at most)", esp, "MaxChams", 2, {Min = 0, Max = 31}, Save)
     ui.Toggle(settingsSection, "Show distance", esp, "ShowDistance", 3, Save)
-    ui.Label(settingsSection, "Defaults: items white, hostiles red, neutrals grey. Chams are on for hostiles "
-        .. "and players (closest first).", 4, {Faded = true, Height = 34})
+    ui.Label(settingsSection, "Click a type to check / uncheck it. Right-click it for its color. "
+        .. "Chams are on for hostiles and players by default.", 4, {Faded = true, Height = 34})
+
+    -- Item data dump (for the value / fuel hover display) --------------------------------
+
+    local function Serialize(value, depth, seen)
+        local kind = typeof(value)
+
+        if kind == "table" then
+            if seen[value] or depth > 4 then
+                return "{...}"
+            end
+
+            seen[value] = true
+
+            local parts = {}
+            local keys = {}
+
+            for key in pairs(value) do
+                table.insert(keys, key)
+            end
+
+            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+
+            for _, key in ipairs(keys) do
+                table.insert(parts, ("%s%s = %s"):format(string.rep("  ", depth + 1), tostring(key),
+                    Serialize(value[key], depth + 1, seen)))
+            end
+
+            return "{\n" .. table.concat(parts, "\n") .. "\n" .. string.rep("  ", depth) .. "}"
+        elseif kind == "Instance" then
+            local ok, name = pcall(function() return value:GetFullName() end)
+
+            return "<" .. value.ClassName .. " " .. (ok and name or "?") .. ">"
+        elseif kind == "function" then
+            return "<function>"
+        elseif kind == "string" then
+            return ("%q"):format(value)
+        end
+
+        return tostring(value)
+    end
+
+    local function DumpItemData()
+        local lines = {"Dawn's Scripthub - Dead Rails item data", "Date: " .. os.date("%Y-%m-%d %H:%M:%S"), ""}
+        local roots = {}
+        local shared = ReplicatedStorage:FindFirstChild("Shared")
+        local universe = shared and shared:FindFirstChild("Universe")
+        local object = universe and universe:FindFirstChild("Object")
+
+        if object then
+            table.insert(roots, object)
+        end
+
+        for _, module in ipairs(ReplicatedStorage:GetDescendants()) do
+            if module:IsA("ModuleScript") and (module.Name == "ObjectDefinitions"
+                or module.Name:match("Sell") or module.Name:match("Price") or module.Name:match("Fuel")
+                or module.Name:match("Shop")) then
+                table.insert(roots, module)
+            end
+        end
+
+        local done, ok, failed = {}, 0, 0
+
+        for _, root in ipairs(roots) do
+            local modules = root:IsA("ModuleScript") and {root} or {}
+
+            for _, child in ipairs(root:GetDescendants()) do
+                if child:IsA("ModuleScript") then
+                    table.insert(modules, child)
+                end
+            end
+
+            for _, module in ipairs(modules) do
+                if not done[module] then
+                    done[module] = true
+
+                    local success, result = pcall(require, module)
+
+                    table.insert(lines, "== " .. module:GetFullName())
+
+                    if success then
+                        ok = ok + 1
+                        table.insert(lines, Serialize(result, 0, {}))
+                    else
+                        failed = failed + 1
+                        table.insert(lines, "(couldn't read: " .. tostring(result) .. ")")
+                    end
+
+                    table.insert(lines, "")
+                end
+            end
+        end
+
+        local path = Dawn.Storage.WriteText("Dumps/DeadRails Item Data " .. os.date("%Y-%m-%d %H-%M-%S") .. ".txt",
+            table.concat(lines, "\n"))
+
+        Dawn.Log("Event", ("Item data: read %d modules (%d failed), saved to %s"):format(ok, failed, tostring(path)))
+    end
+
+    local toolsSection = ui.Section(list, "Data", 4, "DeadRails.Data", false)
+
+    ui.Button(toolsSection, "Dump item data (prices, fuel...)", 1, function()
+        task.spawn(function()
+            local success, err = pcall(DumpItemData)
+
+            if not success then
+                Dawn.Log("Error", "Item data dump failed: " .. tostring(err))
+            end
+        end)
+    end)
+
+    ui.Label(toolsSection, "Saves every item's game data to Dawn's Scripthub/Dumps. Send it over to build "
+        .. "the hover prices / fuel display.", 2, {Faded = true, Height = 34})
+
+    tab.Data.EspChecklists = checklists
 
     -- Extras for Other > Tools (dumps + recordings)
 
