@@ -2014,6 +2014,113 @@ return function(tab)
         end
     end)
 
+    -- Anti-cheat tests ------------------------------------------------------------------
+    -- The server allows ~19 speed while it thinks you're sprinting (RequestSprint(true)).
+    -- "Always sprint" keeps that flag on and holds your WalkSpeed at the chosen value.
+    -- Pair with Movement > Snap-back detector to find the ceiling.
+
+    if settings.AlwaysSprint == nil then settings.AlwaysSprint = false end
+    if settings.SprintSpeed == nil then settings.SprintSpeed = 19 end
+
+    local acSection = ui.Section(list, "Anti-cheat tests", 7, "DeadRails.AntiCheat", true)
+
+    local function Remote(path)
+        local node = ReplicatedStorage
+        for _, name in ipairs(path) do
+            node = node and node:FindFirstChild(name)
+        end
+        return node
+    end
+
+    local sprintRemote = function()
+        return Remote({"Remotes", "RequestSprint"})
+    end
+
+    local sprintWasOn = false
+    local savedWalkSpeed = nil
+
+    local function SprintStep()
+        local remote = sprintRemote()
+        local character = LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+        if settings.AlwaysSprint then
+            if humanoid then
+                if not sprintWasOn then
+                    savedWalkSpeed = humanoid.WalkSpeed
+                end
+                humanoid.WalkSpeed = settings.SprintSpeed
+            end
+
+            -- Re-send now and then in case the server drops it (stamina etc).
+            if remote then
+                remote:FireServer(true)
+            end
+
+            sprintWasOn = true
+        elseif sprintWasOn then
+            sprintWasOn = false
+
+            if remote then
+                remote:FireServer(false)
+            end
+
+            if humanoid and savedWalkSpeed then
+                humanoid.WalkSpeed = savedWalkSpeed
+            end
+        end
+    end
+
+    ui.Toggle(acSection, "Always sprint (server thinks you're sprinting)", settings, "AlwaysSprint", 1, Save)
+    ui.Slider(acSection, "Sprint walk speed", settings, "SprintSpeed", 2, {Min = 16, Max = 40, TypeMax = 200}, Save)
+    ui.Label(acSection, "Sprint is 19. Turn Movement > Walk speed off while using this, and turn on the "
+        .. "snap-back detector to see where it starts pulling you back.", 3, {Faded = true, Height = 48})
+
+    task.spawn(function()
+        while running do
+            pcall(SprintStep)
+            task.wait(0.5)
+        end
+    end)
+
+    -- Ragdoll / physics test: listen for the game's ragdoll + physics-incident remotes
+    -- (logs their arguments), and a button to ask the server for a ragdoll flop.
+    local function DescribeArgs(...)
+        local parts = {}
+        for i = 1, select("#", ...) do
+            local value = select(i, ...)
+            parts[i] = typeof(value) == "Instance" and value:GetFullName() or tostring(value)
+        end
+        return table.concat(parts, ", ")
+    end
+
+    for _, name in ipairs({"RagdollFlop", "PhysicsIncident"}) do
+        local remote = Remote({"Shared", "Universe", "Network", "RemoteEvent", name})
+
+        if remote then
+            local connection = remote.OnClientEvent:Connect(function(...)
+                Dawn.Log("Event", ("%s from server: (%s)"):format(name, DescribeArgs(...)))
+            end)
+
+            tab:Add(function()
+                connection:Disconnect()
+            end)
+        end
+    end
+
+    ui.Button(acSection, "TEST: ask server to ragdoll me (RagdollFlop)", 4, function()
+        local remote = Remote({"Shared", "Universe", "Network", "RemoteEvent", "RagdollFlop"})
+
+        if remote then
+            remote:FireServer()
+            Dawn.Log("Event", "Sent RagdollFlop() - watch your character and the log")
+        else
+            Dawn.Log("Error", "RagdollFlop remote not found")
+        end
+    end)
+    ui.Label(acSection, "Also logs whenever the game itself sends RagdollFlop / PhysicsIncident, so get "
+        .. "knocked down normally too and send the log + a recording.", 5, {Faded = true, Height = 48})
+
     -- Extras for Other > Tools (dumps + recordings)
 
     if Dawn.Tools then
