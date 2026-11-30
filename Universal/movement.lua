@@ -1312,6 +1312,95 @@ return function(GUI, page, Options)
         end
     end)
 
+    -- Snap-back detector: logs when the server silently puts you back (speed / teleport
+    -- anti-cheat). Each frame it predicts where you should be from your velocity; a big
+    -- difference is a snap. It then finds how many seconds ago you were at the new spot,
+    -- which shows how far back the server's check looks.
+    local snap = {History = {}, Last = nil, LastSnap = nil, Count = 0}
+
+    local function SnapRoot()
+        local character = LocalPlayer.Character
+        return character and character:FindFirstChild("HumanoidRootPart"),
+            character and character:FindFirstChildOfClass("Humanoid")
+    end
+
+    Feature("SnapDetector", {
+        Name = "Snap-back detector (logs anti-cheat)",
+        Section = "Character",
+
+        Start = function()
+            snap.History = {}
+            snap.Last = nil
+            snap.Count = 0
+            log("Event", "Snap-back detector on: walk / teleport and watch the log")
+        end,
+
+        Step = function(dt)
+            local root, humanoid = SnapRoot()
+
+            if not root then
+                snap.Last = nil
+                return
+            end
+
+            local now = os.clock()
+            local position = root.Position
+            local history = snap.History
+
+            if snap.Last and dt and dt > 0 then
+                local expected = snap.Last.Position + snap.Last.Velocity * dt
+                local error = (position - expected).Magnitude
+
+                -- Over 6 studs off in one frame (and not a respawn) = something moved us.
+                if error > 6 and error < 5000 then
+                    -- Speed over the last second before the snap (horizontal).
+                    local speed = 0
+                    for i = #history, 1, -1 do
+                        local entry = history[i]
+                        if now - entry.Time >= 1 then
+                            local flat = (snap.Last.Position - entry.Position) * Vector3.new(1, 0, 1)
+                            speed = flat.Magnitude / (snap.Last.Time - entry.Time)
+                            break
+                        end
+                    end
+
+                    -- When were we at the spot we got put back to?
+                    local bestAgo, bestDistance = nil, math.huge
+                    for _, entry in ipairs(history) do
+                        local distance = (entry.Position - position).Magnitude
+                        if distance < bestDistance then
+                            bestDistance, bestAgo = distance, now - entry.Time
+                        end
+                    end
+
+                    snap.Count = snap.Count + 1
+                    local since = snap.LastSnap and ("%.1fs since last"):format(now - snap.LastSnap) or "first"
+                    snap.LastSnap = now
+
+                    log("Warning", ("Snap #%d: moved %.1f studs, you were going %.1f studs/s (WalkSpeed %s). "
+                        .. "Put back to where you were %s ago (%.1f studs off). %s"):format(
+                        snap.Count, error, speed, humanoid and tostring(humanoid.WalkSpeed) or "?",
+                        bestAgo and ("%.2fs"):format(bestAgo) or "?", bestDistance, since))
+
+                    -- Start fresh so one snap isn't logged twice.
+                    table.clear(history)
+                end
+            end
+
+            table.insert(history, {Time = now, Position = position})
+
+            while history[1] and now - history[1].Time > 5 do
+                table.remove(history, 1)
+            end
+
+            snap.Last = {Time = now, Position = position, Velocity = root.AssemblyLinearVelocity}
+        end,
+
+        Stop = function()
+            log("Event", ("Snap-back detector off (%d snaps logged)"):format(snap.Count))
+        end
+    })
+
     -- One loop each for all features (only runs features that are on).
 
     local function RunAll(field, ...)
@@ -1470,6 +1559,7 @@ return function(GUI, page, Options)
     Row("AntiRagdoll")
     Row("ForceRagdoll")
     Row("AntiFling")
+    Row("SnapDetector")
 
     -- Clips
     ui.Label(contents.Clips, "R6 only. Walk up to the wall or ledge (facing it) and press. "
