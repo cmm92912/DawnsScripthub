@@ -3,7 +3,8 @@
 -- Universal > Movement. Every feature is a module (switch, keybind, Toggle/Hold),
 -- grouped into collapsible sections:
 --   Speed:     walk speed, sprint, jump, infinite jump, gravity, fall speed
---   Flight:    fly (velocity / CFrame / platform / noclip modes, lock height), vehicle fly
+--   Flight:    fly (velocity / CFrame / platform / noclip modes, lock height), vehicle fly,
+--              hover (hold your height; optional Space / down key control)
 --   Terrain:   noclip, Jesus (walk on water), spider (walk up walls)
 --   Camera:    freecam, unlock zoom, shift lock (our own, LeftShift by default)
 --   Character: anti-ragdoll, force ragdoll, anti-fling
@@ -62,7 +63,9 @@ return function(GUI, page, Options)
         LockHeight = false,
         ClimbSpeed = 20,
         FreecamSpeed = 50,
-        MaxZoom = 400
+        MaxZoom = 400,
+        HoverControl = true,
+        HoverSpeed = 20
     })
 
     local on = {}
@@ -441,6 +444,42 @@ return function(GUI, page, Options)
         Section = "Flight",
         Step = StepFly,
         Stop = StopFly
+    })
+
+    -- Hover: stay at one height while walking normally. Fly takes over while it's on.
+    local hover = nil
+
+    Feature("Hover", {
+        Name = "Hover",
+        Section = "Flight",
+
+        Step = function(dt)
+            local character, _, root = GetCharacter()
+
+            if not root or on.Fly then
+                hover = nil
+                return
+            end
+
+            -- New character, or Fly just ended: hold the height we're at now.
+            if not hover or hover.Character ~= character then
+                hover = {Character = character, Y = root.Position.Y}
+            end
+
+            if s.HoverControl and not UserInputService:GetFocusedTextBox() then
+                if KeyDown(Enum.KeyCode.Space) then hover.Y = hover.Y + s.HoverSpeed * dt end
+                if KeyDown(DownKey()) then hover.Y = hover.Y - s.HoverSpeed * dt end
+            end
+
+            local velocity = root.AssemblyLinearVelocity
+
+            root.AssemblyLinearVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+            root.CFrame = root.CFrame + Vector3.new(0, hover.Y - root.Position.Y, 0)
+        end,
+
+        Stop = function()
+            hover = nil
+        end
     })
 
     -- Terrain
@@ -927,6 +966,9 @@ return function(GUI, page, Options)
     Slider("Flight", "Fly speed", "FlySpeed", {Min = 1, Max = 300, TypeMax = 10000})
     ui.Toggle(contents.Flight, "Lock height (no up/down)", s, "LockHeight", NextOrder("Flight"))
     Row("VehicleFly")
+    Row("Hover")
+    ui.Toggle(contents.Flight, "Hover height control (Space up, down key down)", s, "HoverControl", NextOrder("Flight"))
+    Slider("Flight", "Hover height change speed", "HoverSpeed", {Min = 1, Max = 100, TypeMax = 1000})
     ui.Label(contents.Flight, "WASD to move, Space up, the \"Fly / freecam down\" keybind down (LeftControl).",
         NextOrder("Flight"), {Faded = true, Height = 34})
 
