@@ -154,6 +154,7 @@ local CreateUI = Fetch("Universal/ui.lua")
 local BuildMovement = Fetch("Universal/movement.lua")
 local BuildTeleport = Fetch("Universal/teleport.lua")
 local BuildTools = Fetch("Universal/tools.lua")
+local BuildServers = Fetch("Universal/servers.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -444,7 +445,6 @@ end
 
 local universalMain = layout:AddTop("Universal", "Main", "Main")
 
-Placeholder(universalMain, "More Universal tools will go here.")
 
 local espPage = layout:AddTop("Universal", "ESP", "ESP")
 local movementPage = layout:AddTop("Universal", "Movement", "Movement")
@@ -927,6 +927,9 @@ local reloadButton = UI.Button(universalMain.Frame, "Reload Universal", 1, funct
 end, 200)
 
 reloadButton:GetInstance().Name = "ReloadUniversal"
+
+-- Universal > Main > Servers (rejoin, hop, new server, blacklist).
+Dawn.Servers = BuildServers(Dawn, universalMain.Frame, 2)
 
 -- Bring back what the previous copy had
 
