@@ -1795,7 +1795,7 @@ return function(tab)
         hoverLines.Buy.Text = stats.Buy and ("Buy: $" .. stats.Buy) or ""
         hoverLines.Sell.Text = stats.Sell and ("Sell: $" .. stats.Sell) or ""
         hoverLines.Fuel.Text = stats.Fuel
-            and ("Fuel: +%d (%d%%)"):format(stats.Fuel, math.floor(stats.Fuel / settings.MaxFuel * 100 + 0.5)) or ""
+            and ("Fuel: %d%% (+%d)"):format(math.floor(stats.Fuel / settings.MaxFuel * 100 + 0.5), stats.Fuel) or ""
     end
 
     task.spawn(function()
