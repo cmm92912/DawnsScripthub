@@ -1,0 +1,322 @@
+-- Dawn's Scriptbase
+-- Universal/tools.lua
+-- Other > Tools: game dumps and recordings, in any game.
+--
+--   Dump     saves the game's structure to Dawn's Scripthub/Dumps/ (players, keyword
+--            matches with full paths, remotes, workspace / ReplicatedStorage / your GUI)
+--   Record   saves everything that happens for a few seconds (remotes in and out,
+--            value + attribute changes, objects added/removed, your character's state)
+--
+-- Settings (label, extra keywords, lengths) are saved per game. Game tabs can add
+-- their own extras with Dawn.Tools.AddProfile (FTF adds its map objects and stats).
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local BASE_KEYWORDS = {
+    "Remote", "Event", "Round", "Map", "Timer", "Status", "Team", "Spawn", "Stat",
+    "Data", "Value", "Coin", "Cash", "Money", "Gem", "Level", "Xp", "Health",
+    "Ability", "Skill", "Cooldown", "Tool", "Weapon", "Door", "Key", "Quest", "Shop",
+    "Minigame", "Action", "Progress"
+}
+
+local function Split(text)
+    local list = {}
+
+    for item in tostring(text or ""):gmatch("[^,]+") do
+        item = item:gsub("^%s+", ""):gsub("%s+$", "")
+
+        if item ~= "" then
+            table.insert(list, item)
+        end
+    end
+
+    return list
+end
+
+local function AddUnique(list, seen, items)
+    for _, item in ipairs(items or {}) do
+        if not seen[item] then
+            seen[item] = true
+            table.insert(list, item)
+        end
+    end
+end
+
+return function(Dawn, page)
+    local GUI = Dawn.GUI
+    local ui = Dawn.UI
+
+    local settings = Dawn.GameConfig.Section("Tools")
+
+    if type(settings.Label) ~= "string" then settings.Label = "" end
+    if type(settings.Keywords) ~= "string" then settings.Keywords = "" end
+    if type(settings.RecordLength) ~= "number" then settings.RecordLength = 3 end
+    if type(settings.RecordCountdown) ~= "number" then settings.RecordCountdown = 1 end
+    if settings.WatchWorkspace == nil then settings.WatchWorkspace = false end
+
+    local function Save()
+        Dawn.GameConfig.Save()
+    end
+
+    -- Profiles: extras from game tabs ---------------------------------------------
+
+    local profiles = {}
+    local api = {}
+
+    -- profile: {Name, Keywords = {...}, NeverCollapse = {...},
+    --           ValueRoots = function() return {...} end, AddRemoveRoots = function() ... end}
+    -- Returns a function that removes it (game tabs give it to tab:Add).
+    function api.AddProfile(profile)
+        table.insert(profiles, profile)
+
+        return function()
+            local index = table.find(profiles, profile)
+
+            if index then
+                table.remove(profiles, index)
+            end
+        end
+    end
+
+    local function Collect(field, base)
+        local list, seen = {}, {}
+
+        AddUnique(list, seen, base)
+
+        for _, profile in ipairs(profiles) do
+            local value = profile[field]
+
+            if type(value) == "function" then
+                local ok, result = pcall(value)
+
+                value = ok and result or nil
+            end
+
+            if type(value) == "table" then
+                for _, item in pairs(value) do
+                    if item ~= nil and not seen[item] then
+                        seen[item] = true
+                        table.insert(list, item)
+                    end
+                end
+            end
+        end
+
+        return list
+    end
+
+    -- The built-in keywords plus the ones typed in for this game.
+    local function BaseKeywords()
+        local list, seen = {}, {}
+
+        AddUnique(list, seen, BASE_KEYWORDS)
+        AddUnique(list, seen, Split(settings.Keywords))
+
+        return list
+    end
+
+    local function Label()
+        local label = settings.Label
+
+        if label == "" then
+            label = "Dump"
+        end
+
+        for _, profile in ipairs(profiles) do
+            if profile.Name then
+                return profile.Name .. " " .. label
+            end
+        end
+
+        return label
+    end
+
+    -- Page -------------------------------------------------------------------------
+
+    local list = ui.ScrollPage(page, "ToolsList")
+
+    local generalSection = ui.Section(list, "General", 1, "Tools.General", true)
+    local dumpSection = ui.Section(list, "Dump game info", 2, "Tools.Dump", true)
+    local recordSection = ui.Section(list, "Record", 3, "Tools.Record", true)
+
+    ui.Label(generalSection, "Place ID " .. tostring(game.PlaceId) .. "   ·   Game ID " .. tostring(game.GameId),
+        1, {Faded = true})
+
+    local function TextSetting(parent, key, placeholder, order)
+        local field = GUI.CreateWidget("TextField", parent, {
+            Name = key,
+            Text = settings[key],
+            Placeholder = placeholder,
+            MaxLength = 200,
+            Size = UDim2.new(1, 0, 0, 34),
+            LayoutOrder = order
+        })
+
+        field.OnChanged:Connect(function(text)
+            settings[key] = tostring(text or "")
+            Save()
+        end)
+
+        return field
+    end
+
+    ui.Label(generalSection, "Label (added to file names, e.g. lobby, in round, as killer)", 2, {Faded = true})
+    TextSetting(generalSection, "Label", "Label", 3)
+
+    ui.Label(generalSection, "Extra keywords to search for (comma separated, saved for this game)", 4, {Faded = true})
+    TextSetting(generalSection, "Keywords", "e.g. Generator, Flashlight, Stamina", 5)
+
+    local profileLabel = ui.Label(generalSection, "", 6, {Faded = true, Height = 34})
+
+    -- Dump
+
+    ui.Label(dumpSection, "Saves the game's structure to Dawn's Scripthub/Dumps/. Repeated objects are "
+        .. "collapsed after 3 (except ones a game tab marks as important).", 1, {Faded = true, Height = 34})
+
+    local dumpStatus = ui.Label(dumpSection, "", 10, {Faded = true, Height = 34})
+    local busy = false
+
+    local function Deliver(statusLabel, path, count, text, unit)
+        if path then
+            statusLabel.Text = "Saved " .. count .. " " .. unit .. " to " .. path
+        elseif type(setclipboard) == "function" then
+            setclipboard(text)
+            statusLabel.Text = "Your executor can't save files, so it was copied to your clipboard (" .. count .. " " .. unit .. ")."
+        else
+            statusLabel.Text = "Your executor can't save files or copy to the clipboard."
+        end
+    end
+
+    local dumpButton = ui.Button(dumpSection, "Dump", 2, function()
+        if busy then
+            return
+        end
+
+        busy = true
+        dumpStatus.Text = "Dumping... this can take a few seconds."
+
+        local ok, err = pcall(function()
+            local Dumper = Dawn.Fetch("Universal/dumper.lua")
+            local path, count, text = Dumper(Dawn, {
+                Label = Label(),
+                Keywords = Collect("Keywords", BaseKeywords()),
+                NeverCollapse = Collect("NeverCollapse", {})
+            })
+
+            Deliver(dumpStatus, path, count, text, "lines")
+        end)
+
+        busy = false
+
+        if not ok then
+            dumpStatus.Text = "Dump failed: " .. tostring(err)
+        end
+    end, 180)
+
+    dumpButton:GetInstance().Name = "Dump"
+
+    -- Record
+
+    ui.Label(recordSection, "Records everything that happens (remotes in and out, value changes, objects "
+        .. "added/removed, your character's state) and saves it to Dawn's Scripthub/Dumps/.",
+        1, {Faded = true, Height = 48})
+
+    ui.Slider(recordSection, "Length", settings, "RecordLength", 2,
+        {Min = 1, Max = 30, Step = 0.5, TypeMax = 120, Suffix = "s"}, Save)
+    ui.Slider(recordSection, "Countdown before recording", settings, "RecordCountdown", 3,
+        {Min = 0, Max = 10, Step = 0.5, TypeMax = 60, Suffix = "s"}, Save)
+    ui.Toggle(recordSection, "Also watch values in the whole workspace (can be slow in big games)",
+        settings, "WatchWorkspace", 4, Save)
+
+    local recordStatus = ui.Label(recordSection, "", 10, {Faded = true, Height = 34})
+
+    local recordButton = ui.Button(recordSection, "Record", 5, function()
+        if busy then
+            return
+        end
+
+        busy = true
+
+        local ok, err = pcall(function()
+            local countdown = settings.RecordCountdown
+
+            while countdown > 0 do
+                recordStatus.Text = "Starting in " .. string.format("%.1f", countdown) .. "s..."
+
+                local step = math.min(countdown, 0.25)
+
+                task.wait(step)
+                countdown = countdown - step
+            end
+
+            -- Every player (leaderstats, stats folders...) and ReplicatedStorage, plus
+            -- whatever game tabs add.
+            local valueRoots = {ReplicatedStorage}
+
+            for _, player in ipairs(Players:GetPlayers()) do
+                table.insert(valueRoots, player)
+            end
+
+            if settings.WatchWorkspace then
+                table.insert(valueRoots, Workspace)
+            end
+
+            local Recorder = Dawn.Fetch("Universal/recorder.lua")
+            local path, count, text, hooked = Recorder(Dawn, {
+                Label = Label(),
+                Duration = settings.RecordLength,
+                ValueRoots = Collect("ValueRoots", valueRoots),
+                AddRemoveRoots = Collect("AddRemoveRoots", {Workspace}),
+                OnStatus = function(message)
+                    recordStatus.Text = message
+                end
+            })
+
+            Deliver(recordStatus, path, count, text, "events")
+
+            if not hooked then
+                recordStatus.Text = recordStatus.Text .. " (outgoing remotes weren't recorded: your executor can't hook)"
+            end
+        end)
+
+        busy = false
+
+        if not ok then
+            recordStatus.Text = "Recording failed: " .. tostring(err)
+        end
+    end, 180)
+
+    recordButton:GetInstance().Name = "Record"
+
+    -- Shows which game tabs are adding extras.
+    function api.Refresh()
+        local names = {}
+
+        for _, profile in ipairs(profiles) do
+            table.insert(names, tostring(profile.Name or "a game tab"))
+        end
+
+        profileLabel.Text = #names > 0
+            and ("Extras from: " .. table.concat(names, ", ") .. " (their keywords, important objects and stats are included)")
+            or "No game tab is adding extras right now."
+    end
+
+    local addProfile = api.AddProfile
+
+    function api.AddProfile(profile)
+        local remove = addProfile(profile)
+
+        api.Refresh()
+
+        return function()
+            remove()
+            api.Refresh()
+        end
+    end
+
+    api.Refresh()
+
+    return api
+end

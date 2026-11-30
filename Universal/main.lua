@@ -153,6 +153,7 @@ local BuildESP = Fetch("Universal/esp.lua")
 local CreateUI = Fetch("Universal/ui.lua")
 local BuildMovement = Fetch("Universal/movement.lua")
 local BuildTeleport = Fetch("Universal/teleport.lua")
+local BuildTools = Fetch("Universal/tools.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -455,6 +456,8 @@ end
 
 local otherMain = layout:AddTop("Other", "Main", "Main")
 local nativePage = layout:AddTop("Other", "DawnNative", "Dawn native")
+
+local toolsPage = layout:AddTop("Other", "Tools", "Tools")
 
 Placeholder(layout:AddTop("Other", "Others", "Others"), "Other scripts will go here.")
 
@@ -896,6 +899,12 @@ Dawn.Toggle = ToggleMenu
 function Dawn.IsDestroyed()
     return destroyed
 end
+
+-- Other > Tools (dumps + recordings, any game). Built once the Dawn API is
+-- filled in, and before game tabs come back so they can add their extras
+-- (Dawn.Tools.AddProfile).
+
+Dawn.Tools = BuildTools(Dawn, toolsPage)
 
 -- Bring back what the previous copy had
 
