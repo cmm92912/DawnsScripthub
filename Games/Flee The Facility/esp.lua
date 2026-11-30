@@ -9,7 +9,8 @@
 --   ReplicatedStorage.ComputersLeft (IntValue)
 --   Player.TempPlayerStatsModule.IsBeast
 --   Map: ComputerTable (Screen turns green when done), FreezePod
---        (PodTrigger.CapturedTorso), ExitDoor (Door swings open), Vent
+--        (PodTrigger.CapturedTorso), ExitDoor (Door swings open), vents:
+--        models named "...Vent" (Vent, AirVent...); VentBlock parts if a map has none
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -54,6 +55,11 @@ local function FromHex(hex, fallback)
     local ok, color = pcall(Color3.fromHex, hex)
 
     return ok and color or Color3.fromHex(fallback)
+end
+
+-- Vent models are named "Vent", "AirVent", ... (case-sensitive, so "Event" doesn't count).
+local function IsVentName(name)
+    return name:match("Vent%d*$") ~= nil
 end
 
 -- Green screen = finished (FTF turns the screen green when it's hacked).
@@ -163,6 +169,10 @@ return function(tab)
 
         if not mark then
             local ok, cframe, size = pcall(function()
+                if object:IsA("BasePart") then
+                    return object.CFrame, object.Size
+                end
+
                 return object:GetBoundingBox()
             end)
 
@@ -170,7 +180,7 @@ return function(tab)
                 return
             end
 
-            local root = object:FindFirstChildWhichIsA("BasePart", true)
+            local root = object:IsA("BasePart") and object or object:FindFirstChildWhichIsA("BasePart", true)
 
             if not root then
                 return
@@ -210,6 +220,22 @@ return function(tab)
             return
         end
 
+        local ventBlocks = {}
+
+        local function InsideVent(object)
+            local parent = object.Parent
+
+            while parent and parent ~= map do
+                if parent:IsA("Model") and IsVentName(parent.Name) then
+                    return true
+                end
+
+                parent = parent.Parent
+            end
+
+            return false
+        end
+
         for _, object in ipairs(map:GetDescendants()) do
             if object:IsA("Model") then
                 if object.Name == "ComputerTable" then
@@ -218,9 +244,18 @@ return function(tab)
                     table.insert(mapObjects.Pods, object)
                 elseif object.Name == "ExitDoor" then
                     table.insert(mapObjects.Exits, object)
-                elseif object.Name == "Vent" then
+                elseif IsVentName(object.Name) and not InsideVent(object) then
                     table.insert(mapObjects.Vents, object)
                 end
+            elseif object.Name == "VentBlock" and object:IsA("BasePart") then
+                table.insert(ventBlocks, object)
+            end
+        end
+
+        -- Maps without vent models: mark their VentBlock parts instead.
+        if #mapObjects.Vents == 0 then
+            for _, block in ipairs(ventBlocks) do
+                table.insert(mapObjects.Vents, block)
             end
         end
     end
