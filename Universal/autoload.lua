@@ -5,10 +5,11 @@
 --   Teleports   when a game teleports you (new place, new server, rejoin, server
 --               hop), Universal is queued to run again in the next server, and the
 --               game's script loads with it (if Dawn has one for that game).
---   Rejoining   leaving Roblox fully ends the script, so this needs the small
+--   Joining     leaving Roblox fully ends the script, so this needs the small
 --               autoexec loader (button below) in your executor's autoexec folder.
---               On join it loads Universal + the game script only if it's the same
---               game you last used Dawn in. Other games are left alone.
+--               It loads Universal in every game. The game scripts you had loaded
+--               come back only if you join the same game again (left FTF with the
+--               FTF tab, joined FTF: FTF loads; joined another game: no game script).
 --
 -- AutoLoad.json (in Dawn's Scripthub) keeps the last game and the switches, so the
 -- autoexec loader can read them without loading anything else.
@@ -57,14 +58,20 @@ return function(Dawn, parent, order, options)
     if saved.Teleport == nil then saved.Teleport = true end
     if saved.Rejoin == nil then saved.Rejoin = true end
 
-    -- This game is now the "last game".
-    saved.LastGameId = game.GameId
-    saved.LastPlaceId = game.PlaceId
-    storage.Write(FILE, saved)
-
     local function Save()
         storage.Write(FILE, saved)
     end
+
+    -- This game is now the "last game", with whichever game scripts are loaded.
+    local function Remember()
+        saved.LastGameId = game.GameId
+        saved.LastPlaceId = game.PlaceId
+        saved.LastScripts = Dawn.GetGames()
+        Save()
+    end
+
+    Remember()
+    options.OnGamesChanged(Remember)
 
     -- Teleports ----------------------------------------------------------------------
 
@@ -111,20 +118,21 @@ loadstring(game:HttpGet("%sUniversal/main.lua?cb=" .. os.time(), true))()
             Next(), {Faded = true, Height = 34})
     end
 
-    ui.Toggle(content, "Load when I rejoin the same game (needs the autoexec loader)", saved, "Rejoin", Next(), Save)
+    ui.Toggle(content, "Load when I join any game (needs the autoexec loader)", saved, "Rejoin", Next(), Save)
 
     local AUTOEXEC = ([[
 -- Dawn's Scripthub autoexec loader. Put this in your executor's autoexec folder.
--- Loads Dawn only when you join the same game you last used it in.
+-- Loads Universal in every game; game scripts come back only in the same game.
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ok, data = pcall(function()
     return game:GetService("HttpService"):JSONDecode(readfile("Dawn's Scripthub/AutoLoad.json"))
 end)
-if not ok or type(data) ~= "table" or data.Rejoin == false then return end
-if data.LastGameId ~= game.GameId then return end
+if not ok or type(data) ~= "table" then data = {} end
+if data.Rejoin == false then return end
 local env = (type(getgenv) == "function" and getgenv()) or shared
 if env.DawnsUniversal then return end
-env.DawnsAutoLoadReason = "rejoin"
+env.DawnsAutoLoadReason = "join"
+env.DawnsAutoLoadPrevious = data
 loadstring(game:HttpGet("%sUniversal/main.lua?cb=" .. os.time(), true))()
 ]]):format(base)
 

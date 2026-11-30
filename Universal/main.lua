@@ -933,7 +933,12 @@ reloadButton:GetInstance().Name = "ReloadUniversal"
 Dawn.Servers = BuildServers(Dawn, universalMain.Frame, 2)
 
 -- Universal > Main > Auto-load (after teleports / when rejoining the same game).
-Dawn.AutoLoad = BuildAutoLoad(Dawn, universalMain.Frame, 3, {Base = BASE})
+Dawn.AutoLoad = BuildAutoLoad(Dawn, universalMain.Frame, 3, {
+    Base = BASE,
+    OnGamesChanged = function(listener)
+        table.insert(changeListeners, listener)
+    end
+})
 
 -- Bring back what the previous copy had
 
@@ -982,13 +987,16 @@ end
 
 Log("Event", "Universal " .. (Saved and "updated" or "loaded"))
 
--- Auto-loaded (after a teleport or rejoining): bring this game's script too.
+-- Auto-loaded:
+--   teleport  this game's script loads too (if Dawn has one)
+--   join      (autoexec loader) only the game scripts you had before, and only if
+--             this is the same game you left
 local autoReason = Env.DawnsAutoLoadReason
+local autoPrevious = Env.DawnsAutoLoadPrevious
 Env.DawnsAutoLoadReason = nil
+Env.DawnsAutoLoadPrevious = nil
 
-if autoReason and not Saved then
-    local entry = FindGame(game.PlaceId, game.GameId)
-
+local function AutoLoadGame(entry)
     if entry and not IsLoaded(entry) then
         Log("Event", "Auto-load (" .. tostring(autoReason) .. "): loading " .. tostring(entry.Name or entry.Id))
 
@@ -999,6 +1007,22 @@ if autoReason and not Saved then
                 Log("Error", "Auto-load couldn't load the game script: " .. tostring(err))
             end
         end)
+    end
+end
+
+if autoReason and not Saved then
+    if autoReason == "teleport" then
+        AutoLoadGame(FindGame(game.PlaceId, game.GameId))
+    elseif autoReason == "join" and type(autoPrevious) == "table"
+        and autoPrevious.LastGameId == game.GameId
+        and type(autoPrevious.LastScripts) == "table" then
+        for _, id in ipairs(autoPrevious.LastScripts) do
+            local entry = FindEntry(id)
+
+            if entry and IsCurrentGame(entry) then
+                AutoLoadGame(entry)
+            end
+        end
     end
 end
 
