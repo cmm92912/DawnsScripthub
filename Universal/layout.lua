@@ -229,7 +229,14 @@ return function(GUI, GuiData, Style)
         frame.AutomaticCanvasSize = Enum.AutomaticSize.Y
         frame.ScrollBarThickness = 4
         frame.ScrollBarImageColor3 = outline
+        -- Content moves left of the scrollbar (only while there is one).
+        frame.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
         frame.Parent = root
+
+        local framePadding = Instance.new("UIPadding")
+
+        framePadding.PaddingRight = UDim.new(0, 6)
+        framePadding.Parent = frame
 
         AddList(frame, 8)
 
