@@ -3,7 +3,9 @@
 --
 -- Running this again, yourself or from a game script, updates Universal in place:
 -- the running copy is removed, the newest files are downloaded, and the game
--- tabs, keybinds, open tabs and window position/size come back.
+-- tabs, keybinds, open tabs, opacity and window position/size come back.
+-- Opacity and keybinds are also saved to "Dawn's Scripthub/Settings.json" in the
+-- executor's workspace, so they come back after rejoining too.
 --
 -- Game scripts add their tab with Dawn.AddGame. See Games/Flee The Facility/main.lua.
 
@@ -141,6 +143,8 @@ local BuildNativeTab = Fetch("Universal/nativetab.lua")
 local CreateKeybinds = Fetch("Universal/keybinds.lua")
 local CreateGameTabs = Fetch("Universal/gametabs.lua")
 local GameList = Fetch("Universal/gamelist.lua")
+local CreateSettings = Fetch("Universal/settings.lua")
+local CreateStorage = Fetch("Universal/storage.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -305,6 +309,11 @@ local Style = {
 -- cleans up when its screen goes away.
 
 local GuiData, Games, Keybinds, keybindManager
+
+-- Universal features ("modules") give their connections/loops to this, so
+-- destroying the menu turns them all off.
+local ModuleCleanup = GUI.CreateCleanup()
+
 local destroyed = false
 
 local function DestroyCopy()
@@ -313,6 +322,10 @@ local function DestroyCopy()
     end
 
     destroyed = true
+
+    pcall(function()
+        ModuleCleanup:Destroy()
+    end)
 
     if Games then
         pcall(Games.Destroy)
@@ -348,6 +361,19 @@ end
 GuiData = DrawGUI(GUI)
 
 GuiData.Screen:GetInstance().Destroying:Connect(DestroyCopy)
+
+-- Everything inside this group fades together (the opacity setting).
+-- It covers the whole screen because the tabs sit outside the panel.
+local MenuGroup = Instance.new("CanvasGroup")
+
+MenuGroup.Name = "MenuGroup"
+MenuGroup.BackgroundTransparency = 1
+MenuGroup.BorderSizePixel = 0
+MenuGroup.Size = UDim2.fromScale(1, 1)
+MenuGroup.Parent = GuiData.Screen:GetRoot()
+
+GuiData.Panel.Parent = MenuGroup
+GuiData.Group = MenuGroup
 
 GuiData.CloseButton = CreateCloseButton(GUI, GuiData)
 GuiData.Window = ApplyWindowBehavior(GUI, GuiData)
@@ -397,8 +423,6 @@ for _, name in ipairs({"ESP", "Movement", "Misc"}) do
     Placeholder(layout:AddTop("Universal", name, name), name .. " tools will go here.")
 end
 
-local keybindsPage = layout:AddTop("Universal", "Keybinds", "Keybinds")
-
 -- Other
 
 local otherMain = layout:AddTop("Other", "Main", "Main")
@@ -406,17 +430,99 @@ local nativePage = layout:AddTop("Other", "DawnNative", "Dawn native")
 
 Placeholder(layout:AddTop("Other", "Others", "Others"), "Other scripts will go here.")
 
--- Keybinds (Universal > Keybinds)
+-- Saved settings (file first, then whatever the running copy had)
+
+local Storage = CreateStorage()
+local FileSettings = Storage.Read("Settings.json")
+
+if type(FileSettings) ~= "table" then
+    FileSettings = {}
+end
+
+local savedKeybinds = {}
+
+if type(FileSettings.Keybinds) == "table" then
+    for name, data in pairs(FileSettings.Keybinds) do
+        local binding = Storage.DecodeBinding(data)
+
+        if binding ~= nil then
+            savedKeybinds[name] = binding
+        end
+    end
+end
+
+if Saved and type(Saved.Keybinds) == "table" then
+    for name, binding in pairs(Saved.Keybinds) do
+        savedKeybinds[name] = binding
+    end
+end
+
+local initialOpacity = (Saved and Saved.Opacity)
+    or (type(FileSettings.Opacity) == "number" and FileSettings.Opacity)
+    or 0.65
+
+local SaveSettings -- defined once Settings and Keybinds exist
+
+-- Settings (gear button, bottom-left)
+
+local Settings = CreateSettings(GUI, GuiData, layout, {
+    Style = Style,
+    Group = MenuGroup,
+    Opacity = initialOpacity,
+
+    OnOpacityChanged = function()
+        SaveSettings()
+    end,
+
+    OnDestroy = DestroyCopy
+})
+
+GuiData.Settings = Settings
+
+-- Keybinds (Settings > Main, under the opacity slider)
 
 keybindManager = KeybindManager.new()
 
 GuiData.Keybinds = keybindManager
 
-Keybinds = CreateKeybinds(GUI, GuiData, keybindsPage, {
+Keybinds = CreateKeybinds(GUI, GuiData, Settings.MainPage, {
     Manager = keybindManager,
-    Saved = Saved and Saved.Keybinds,
-    Style = Style
+    Saved = savedKeybinds,
+    Style = Style,
+    FirstOrder = 20,
+
+    OnChanged = function()
+        SaveSettings()
+    end
 })
+
+-- Writes Settings.json shortly after the last change (dragging the slider
+-- would otherwise write the file dozens of times).
+local saveToken = 0
+
+SaveSettings = function()
+    saveToken = saveToken + 1
+
+    local token = saveToken
+
+    task.delay(0.5, function()
+        if token ~= saveToken then
+            return
+        end
+
+        local keybindData = {}
+
+        for name, binding in pairs(Keybinds.Export()) do
+            keybindData[name] = Storage.EncodeBinding(binding)
+        end
+
+        Storage.Write("Settings.json", {
+            Version = 1,
+            Opacity = Settings.GetOpacity(),
+            Keybinds = keybindData
+        })
+    end)
+end
 
 local function ToggleMenu()
     if GuiData.Screen:IsVisible() then
@@ -530,13 +636,16 @@ local function Export()
         Format = STATE_FORMAT,
         Games = Games.Export(),
         Keybinds = Keybinds.Export(),
-        Side = layout:GetCurrentSide(),
+        Opacity = Settings.GetOpacity(),
+        Side = Settings.GetReturnSide(),
         Tops = {}
     }
 
     for _, sideId in ipairs(layout:GetSideIds()) do
         state.Tops[sideId] = layout:GetSelectedTop(sideId)
     end
+
+    state.SettingsOpen = Settings.IsOpen()
 
     pcall(function()
         state.Window = {
@@ -561,6 +670,13 @@ Dawn.Fetch = Fetch
 Dawn.RunScript = RunScript
 Dawn.Export = Export
 Dawn.Destroy = DestroyCopy
+Dawn.Settings = Settings
+Dawn.Storage = Storage
+
+-- For Universal features: anything given here is turned off when the menu is destroyed.
+function Dawn.AddCleanup(resource, method)
+    return ModuleCleanup:Add(resource, method)
+end
 
 -- Dawn.AddGame({Id = "MyGame", Name = "My Game", Build = function(tab) ... end})
 -- Adds a side tab for a game, or rebuilds it if that Id is already loaded.
@@ -628,10 +744,14 @@ if Saved then
     end
 end
 
-if Saved and Saved.Side and layout:HasSide(Saved.Side) then
+if Saved and Saved.Side and layout:HasSide(Saved.Side) and Saved.Side ~= "Settings" then
     layout:SelectSide(Saved.Side)
 else
     layout:SelectSide("Universal")
+end
+
+if Saved and Saved.SettingsOpen then
+    Settings.Open()
 end
 
 print("[Scriptbase] Universal " .. (Saved and "updated" or "loaded"))

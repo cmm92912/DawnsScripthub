@@ -68,7 +68,7 @@ return function(GUI, GuiData, layout, Options)
             return layout:GetPage(gameData.SideId, id)
         end
 
-        -- Adds a row to Universal > Keybinds that belongs to this game.
+        -- Adds a row to the keybinds list (Settings > Main) that belongs to this game.
         function tab:AddKeybind(name, keybindOptions)
             local fullName = gameData.Id .. "." .. name
             local copy = table.clone(keybindOptions or {})
@@ -170,7 +170,8 @@ return function(GUI, GuiData, layout, Options)
             Message(page, "This tab failed to build:\n" .. tostring(err))
         end
 
-        if addOptions.Select ~= false and definition.Select ~= false then
+        -- Adding a game doesn't switch to it unless the game asks (Select = true).
+        if addOptions.Select ~= false and definition.Select == true then
             layout:SelectSide(gameData.SideId)
         end
 

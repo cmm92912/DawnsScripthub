@@ -31,6 +31,9 @@ return function(GUI, GuiData, Style)
     local textColor = Style.Text
     local strokeTransparency = Style.StrokeTransparency or 0.35
     local fillTransparency = panel.BackgroundTransparency
+
+    -- Everything filled with the panel color, so the opacity setting can change them together.
+    local fills = setmetatable({}, {__mode = "k"})
     local white = Color3.new(1, 1, 1)
 
     local function AddCorner(object, radius)
@@ -106,6 +109,7 @@ return function(GUI, GuiData, Style)
         body.BorderSizePixel = 0
         body.BackgroundColor3 = fill
         body.BackgroundTransparency = fillTransparency
+        fills[body] = true
         body.Parent = wrapper
 
         AddCorner(body, RADIUS)
@@ -264,6 +268,7 @@ return function(GUI, GuiData, Style)
             button.BorderSizePixel = 0
             button.BackgroundColor3 = fill
             button.BackgroundTransparency = fillTransparency
+            fills[button] = true
             button.Size = UDim2.new(1, 0, 0, LIST_ITEM_HEIGHT)
             button.LayoutOrder = #page.ItemOrder + 1
 
@@ -341,14 +346,26 @@ return function(GUI, GuiData, Style)
         end)
     end
 
+    local sideTabsVisible = true
+
     local function Refresh()
-        for index, sideId in ipairs(sideOrder) do
+        local shown = 0
+
+        for _, sideId in ipairs(sideOrder) do
             local side = sides[sideId]
             local active = sideId == currentSide
 
-            side.Tab.Y = SIDE_TOP + (index - 1) * (SIDE_HEIGHT + SIDE_GAP)
+            -- Hidden sides (Settings) have no tab of their own on the right.
+            if not side.Hidden then
+                side.Tab.Y = SIDE_TOP + shown * (SIDE_HEIGHT + SIDE_GAP)
+                shown = shown + 1
+            else
+                side.Tab.Y = SIDE_TOP
+            end
+
             side.Tab.Selected = active
             ApplySide(side.Tab)
+            side.Tab.Wrapper.Visible = sideTabsVisible and not side.Hidden
 
             for _, topId in ipairs(side.TopOrder) do
                 local top = side.Tops[topId]
@@ -367,7 +384,8 @@ return function(GUI, GuiData, Style)
 
     -- order is optional: lower numbers sit higher. Tabs with the same order keep
     -- the order they were added in.
-    function layout:AddSide(id, text, order)
+    -- hidden = true makes a side with no tab on the right; open it with SelectSide.
+    function layout:AddSide(id, text, order, hidden)
         assert(not sides[id], "Duplicate side tab: " .. tostring(id))
 
         local tab = NewTab("Side", text)
@@ -381,7 +399,8 @@ return function(GUI, GuiData, Style)
             TopOrder = {},
             SelectedTop = nil,
             Order = order or 500,
-            Created = created
+            Created = created,
+            Hidden = hidden == true
         }
 
         sides[id] = side
@@ -393,7 +412,9 @@ return function(GUI, GuiData, Style)
             layout:SelectSide(id)
         end
 
-        currentSide = currentSide or id
+        if not side.Hidden then
+            currentSide = currentSide or id
+        end
 
         Refresh()
 
@@ -515,6 +536,22 @@ return function(GUI, GuiData, Style)
         local side = sides[sideId]
 
         return side and side.SelectedTop or nil
+    end
+
+    -- Shows or hides every side tab on the right (Settings hides them).
+    function layout:SetSideTabsVisible(visible)
+        sideTabsVisible = visible == true
+
+        Refresh()
+    end
+
+    -- Background transparency of every panel-colored tab and list item.
+    function layout:SetFillTransparency(transparency)
+        fillTransparency = transparency
+
+        for object in pairs(fills) do
+            object.BackgroundTransparency = transparency
+        end
     end
 
     -- Side tab ids from top to bottom.

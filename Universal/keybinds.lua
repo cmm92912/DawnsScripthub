@@ -1,7 +1,7 @@
 -- Dawn's Scriptbase
 -- Universal/keybinds.lua
--- The Keybinds tab: one rebindable row per keybind, backed by the keybind manager.
--- Universal adds the menu toggle here; game tabs can add their own rows too.
+-- The keybinds list (Settings > Main): one rebindable row per keybind, backed by
+-- the keybind manager. Universal adds the menu toggle; game tabs add their own.
 
 local ROW_HEIGHT = 36
 local RIGHT_GAP = 40        -- room for the close button in the panel's top-right corner
@@ -15,9 +15,13 @@ return function(GUI, GuiData, page, Options)
     -- Values from before an update (name -> binding, or false if it was cleared).
     local saved = Options.Saved or {}
 
+    -- Rows start at this LayoutOrder, so other things can sit above the list.
+    local firstOrder = Options.FirstOrder or 0
+    local onChanged = Options.OnChanged
+
     local rows = {}
     local rowOrder = {}
-    local nextOrder = 1
+    local nextOrder = firstOrder + 1
 
     local hint = Instance.new("TextLabel")
 
@@ -25,7 +29,7 @@ return function(GUI, GuiData, page, Options)
     hint.BackgroundTransparency = 1
     hint.BorderSizePixel = 0
     hint.Size = UDim2.new(1, -RIGHT_GAP, 0, 20)
-    hint.LayoutOrder = 0
+    hint.LayoutOrder = firstOrder
     hint.Text = "Click a keybind to change it. Backspace clears it, Escape cancels."
     hint.TextSize = 14
     hint.Font = Enum.Font.GothamMedium
@@ -73,7 +77,7 @@ return function(GUI, GuiData, page, Options)
 
         options = options or {}
 
-        local order = options.Order or nextOrder
+        local order = options.Order and (firstOrder + options.Order) or nextOrder
 
         nextOrder = math.max(nextOrder, order) + 1
 
@@ -129,6 +133,10 @@ return function(GUI, GuiData, page, Options)
                 manager:SetEnabled(name, true)
             else
                 manager:SetEnabled(name, false)
+            end
+
+            if onChanged then
+                onChanged(name)
             end
         end)
 
