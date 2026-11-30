@@ -306,6 +306,12 @@ return function(tab)
         return table.concat(parts, " | ")
     end
 
+    -- The fuel gauge is a needle (Gauge.Rotation). Rotation 0 points right and goes
+    -- clockwise; "Empty" is bottom-left (135) and "Full" bottom-right (405 = 45),
+    -- a 270 degree sweep over the top.
+    local GAUGE_EMPTY = 135
+    local GAUGE_SWEEP = 270
+
     local function FuelPercent(train)
         local fuel = train:FindFirstChild("Fuel", true)
         local gauge = fuel and fuel:FindFirstChild("Gauge", true)
@@ -314,10 +320,15 @@ return function(tab)
             return nil
         end
 
-        local bar = gauge:FindFirstChildWhichIsA("GuiObject") or gauge
-        local scale = math.max(bar.Size.Y.Scale, bar.Size.X.Scale)
+        local angle = gauge.Rotation % 360
 
-        return math.floor(math.clamp(scale, 0, 1) * 100 + 0.5)
+        if angle < GAUGE_EMPTY - 20 then
+            angle = angle + 360
+        end
+
+        local percent = (angle - GAUGE_EMPTY) / GAUGE_SWEEP * 100
+
+        return math.floor(math.clamp(percent, 0, 100) + 0.5)
     end
 
     local function Clock()
