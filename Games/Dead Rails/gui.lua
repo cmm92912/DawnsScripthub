@@ -1641,6 +1641,94 @@ return function(tab)
     ui.Label(toolsSection, "Saves every item's game data to Dawn's Scripthub/Dumps. Send it over to build "
         .. "the hover prices / fuel display.", 2, {Faded = true, Height = 34})
 
+    -- TEST: silent reload. Sends the server a reload for the held gun while keeping the
+    -- client's own IsReloading false, so the game should still let you fire. Watch the
+    -- ammo: if it jumps to full, the server reloaded. Results go to the log.
+    ui.Button(toolsSection, "TEST: silent reload (held gun)", 3, function()
+        task.spawn(function()
+            local character = LocalPlayer.Character
+            local tool = character and character:FindFirstChildOfClass("Tool")
+            local client = tool and tool:FindFirstChild("ClientWeaponState")
+            local server = tool and tool:FindFirstChild("ServerWeaponState")
+            local remote = ReplicatedStorage:FindFirstChild("Remotes")
+            remote = remote and remote:FindFirstChild("Weapon")
+            remote = remote and remote:FindFirstChild("Reload")
+
+            if not (client and server and remote) then
+                Dawn.Log("Error", "Silent reload: hold a gun first (or the Reload remote moved)")
+                return
+            end
+
+            local clientReloading = client:FindFirstChild("IsReloading")
+            local serverAmmo = server:FindFirstChild("CurrentAmmo")
+            local clientAmmo = client:FindFirstChild("CurrentAmmo")
+            local config = tool:FindFirstChild("WeaponConfiguration")
+            local size = config and config:FindFirstChild("MagazineSize")
+            local before = serverAmmo and serverAmmo.Value
+            local shots = 0
+            local connections = {}
+
+            Dawn.Log("Event", ("Silent reload: %s at %s/%s, sending Reload"):format(
+                tool.Name, tostring(before), tostring(size and size.Value)))
+
+            -- Keep the client believing it is not reloading.
+            if clientReloading then
+                clientReloading.Value = false
+                table.insert(connections, clientReloading:GetPropertyChangedSignal("Value"):Connect(function()
+                    if clientReloading.Value then
+                        clientReloading.Value = false
+                    end
+                end))
+            end
+
+            -- Count shots that go out during the reload.
+            if clientAmmo then
+                local last = clientAmmo.Value
+                table.insert(connections, clientAmmo:GetPropertyChangedSignal("Value"):Connect(function()
+                    if clientAmmo.Value < last then
+                        shots = shots + (last - clientAmmo.Value)
+                    end
+                    last = clientAmmo.Value
+                end))
+            end
+
+            remote:FireServer(Workspace:GetServerTimeNow(), tool)
+
+            -- Wait for the server to finish (or give up after 6 s).
+            local started = os.clock()
+            local sawServerReload = false
+
+            while os.clock() - started < 6 do
+                local reloading = server:FindFirstChild("IsReloading")
+
+                if reloading and reloading.Value then
+                    sawServerReload = true
+                elseif sawServerReload then
+                    break
+                end
+
+                task.wait()
+            end
+
+            task.wait(0.2)
+
+            for _, connection in ipairs(connections) do
+                connection:Disconnect()
+            end
+
+            local after = serverAmmo and serverAmmo.Value
+
+            -- The client never ran its own reload, so copy the server's mag back.
+            if clientAmmo and after and clientAmmo.Value ~= after then
+                clientAmmo.Value = after
+            end
+
+            Dawn.Log("Event", ("Silent reload: server reloading seen=%s, took %.2fs, ammo %s -> %s, "
+                .. "shots fired during reload=%d"):format(tostring(sawServerReload), os.clock() - started,
+                tostring(before), tostring(after), shots))
+        end)
+    end)
+
     tab.Data.EspChecklists = checklists
 
     -- Hover stats ------------------------------------------------------------------------
