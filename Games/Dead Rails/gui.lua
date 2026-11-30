@@ -1640,6 +1640,183 @@ return function(tab)
 
     tab.Data.EspChecklists = checklists
 
+    -- Hover stats ------------------------------------------------------------------------
+    -- Point at an item: above it shows what a shop sells it for (yellow), what it
+    -- sells for (green) and how much fuel it gives when burned (yellow %).
+    -- From the game's ObjectDefinitions: component 137 = shop price, 114 = sell
+    -- value, 112 = fuel.
+
+    local BUY, SELL, FUEL = 137, 114, 112
+
+    if settings.Hover == nil then settings.Hover = true end
+    if type(settings.MaxFuel) ~= "number" then settings.MaxFuel = 240 end
+
+    local definitions = nil
+
+    local function Definitions()
+        if definitions ~= nil then
+            return definitions or nil
+        end
+
+        definitions = false
+
+        local shared = ReplicatedStorage:FindFirstChild("Shared")
+        local module = shared and shared:FindFirstChild("ObjectDefinitions", true)
+
+        if module and module:IsA("ModuleScript") then
+            local done, result = false, nil
+
+            task.spawn(function()
+                local ok, value = pcall(require, module)
+
+                result = ok and type(value) == "table" and value or nil
+                done = true
+            end)
+
+            local waited = 0
+
+            while not done and waited < 2 do
+                waited = waited + task.wait()
+            end
+
+            definitions = result or false
+        end
+
+        return definitions or nil
+    end
+
+    local function ItemStats(model)
+        local defs = Definitions()
+        local def = defs and defs[model.Name]
+        local components = def and def.components
+
+        if type(components) ~= "table" then
+            return nil
+        end
+
+        local stats = {}
+        local buy, sell, fuel = components[BUY], components[SELL], components[FUEL]
+
+        if type(buy) == "number" and buy > 0 then stats.Buy = buy end
+        if type(sell) == "number" and sell > 0 then stats.Sell = sell end
+        if type(fuel) == "number" and fuel > 0 then stats.Fuel = fuel end
+
+        return next(stats) and stats or nil
+    end
+
+    local hoverGui = nil
+    local hoverLines = {}
+    local hovered = nil
+
+    local function BuildHover()
+        hoverGui = Instance.new("BillboardGui")
+        hoverGui.Name = "DawnsDeadRailsHover"
+        hoverGui.AlwaysOnTop = true
+        hoverGui.Size = UDim2.fromOffset(160, 66)
+        hoverGui.StudsOffset = Vector3.new(0, 3, 0)
+        hoverGui.Parent = Dawn.GuiData.Screen:GetInstance().Parent
+
+        local layout = Instance.new("UIListLayout")
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+        layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+        layout.Parent = hoverGui
+
+        local colors = {
+            Buy = Color3.fromRGB(255, 215, 70),
+            Sell = Color3.fromRGB(110, 235, 120),
+            Fuel = Color3.fromRGB(255, 215, 70)
+        }
+
+        for index, key in ipairs({"Buy", "Sell", "Fuel"}) do
+            local label = Instance.new("TextLabel")
+            label.Name = key
+            label.BackgroundTransparency = 1
+            label.Size = UDim2.new(1, 0, 0, 20)
+            label.LayoutOrder = index
+            label.Font = Enum.Font.GothamBold
+            label.TextSize = 16
+            label.TextStrokeTransparency = 0.3
+            label.TextColor3 = colors[key]
+            label.Parent = hoverGui
+
+            hoverLines[key] = label
+        end
+    end
+
+    local ITEM_ROOTS = {"RuntimeItems", "ObjectModels"}
+
+    -- The item model the mouse is over (a direct child of an item folder).
+    local function HoveredItem()
+        local mouse = LocalPlayer:GetMouse()
+        local target = mouse and mouse.Target
+
+        while target and target.Parent do
+            for _, rootName in ipairs(ITEM_ROOTS) do
+                if target.Parent == Workspace:FindFirstChild(rootName) then
+                    return target
+                end
+            end
+
+            target = target.Parent
+        end
+
+        return nil
+    end
+
+    local function RefreshHover()
+        local item = settings.Hover and HoveredItem() or nil
+        local stats = item and ItemStats(item)
+
+        if not stats then
+            if hoverGui then
+                hoverGui.Enabled = false
+            end
+
+            hovered = nil
+            return
+        end
+
+        if not hoverGui or not hoverGui.Parent then
+            BuildHover()
+        end
+
+        if hovered ~= item then
+            hovered = item
+            hoverGui.Adornee = item
+        end
+
+        hoverGui.Enabled = true
+        hoverLines.Buy.Visible = stats.Buy ~= nil
+        hoverLines.Sell.Visible = stats.Sell ~= nil
+        hoverLines.Fuel.Visible = stats.Fuel ~= nil
+        hoverLines.Buy.Text = stats.Buy and ("Buy: $" .. stats.Buy) or ""
+        hoverLines.Sell.Text = stats.Sell and ("Sell: $" .. stats.Sell) or ""
+        hoverLines.Fuel.Text = stats.Fuel
+            and ("Fuel: +%d%%"):format(math.floor(stats.Fuel / settings.MaxFuel * 100 + 0.5)) or ""
+    end
+
+    task.spawn(function()
+        while running do
+            pcall(RefreshHover)
+            task.wait(0.1)
+        end
+    end)
+
+    tab:Add(function()
+        if hoverGui then
+            hoverGui:Destroy()
+            hoverGui = nil
+        end
+    end)
+
+    local hoverSection = ui.Section(list, "Hover stats", 5, "DeadRails.Hover", true)
+
+    ui.Toggle(hoverSection, "Show buy / sell / fuel when pointing at an item", settings, "Hover", 1, Save)
+    ui.Slider(hoverSection, "Train max fuel (for the fuel %)", settings, "MaxFuel", 2,
+        {Min = 50, Max = 1000, TypeMax = 10000}, Save)
+    ui.Label(hoverSection, "Yellow $ = shop price, green $ = sell price, yellow % = fuel when burned. "
+        .. "Coal is 60 fuel; set max fuel so coal matches what the gauge shows.", 3, {Faded = true, Height = 48})
+
     -- Extras for Other > Tools (dumps + recordings)
 
     if Dawn.Tools then
