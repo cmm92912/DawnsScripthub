@@ -76,29 +76,40 @@ return function(Dawn, parent, order, options)
     -- Teleports ----------------------------------------------------------------------
 
     local queue = GetQueue()
-    local queued = false
 
+    -- The queued loader checks AutoLoad.json when it runs, so turning the switch off
+    -- still works after queueing. It writes what happened to AutoLoad status.txt.
     local LOADER = ([[
 if not game:IsLoaded() then game.Loaded:Wait() end
 local env = (type(getgenv) == "function" and getgenv()) or shared
+local function status(text)
+    pcall(writefile, "Dawn's Scripthub/AutoLoad status.txt", os.date("%%Y-%%m-%%d %%H:%%M:%%S") .. "  teleport: " .. text)
+end
+local ok, data = pcall(function()
+    return game:GetService("HttpService"):JSONDecode(readfile("Dawn's Scripthub/AutoLoad.json"))
+end)
+if ok and type(data) == "table" and data.Teleport == false then return status("switched off") end
+if env.DawnsUniversal or env.DawnsAutoLoading then return status("Dawn was already running") end
+env.DawnsAutoLoading = true
 env.DawnsAutoLoadReason = "teleport"
-loadstring(game:HttpGet("%sUniversal/main.lua?cb=" .. os.time(), true))()
+local loaded, err = pcall(function()
+    loadstring(game:HttpGet("%sUniversal/main.lua?cb=" .. os.time(), true))()
+end)
+status(loaded and "loaded" or ("failed: " .. tostring(err)))
 ]]):format(base)
 
-    if queue then
-        Dawn.AddCleanup(LocalPlayer.OnTeleport:Connect(function(state)
-            if state == Enum.TeleportState.Started and saved.Teleport and not queued then
-                queued = true
+    -- Queue right away (once per server): game-made teleports don't always fire
+    -- OnTeleport on the client, so waiting for it can miss them.
+    local env = (type(getgenv) == "function" and getgenv()) or shared
 
-                local ok, err = pcall(queue, LOADER)
+    if queue and not env.DawnsTeleportQueued then
+        local ok, err = pcall(queue, LOADER)
 
-                if ok then
-                    log("Event", "Auto-load: Dawn will load again after this teleport")
-                else
-                    log("Warning", "Auto-load: couldn't queue for the teleport (" .. tostring(err) .. ")")
-                end
-            end
-        end))
+        if ok then
+            env.DawnsTeleportQueued = true
+        else
+            log("Warning", "Auto-load: couldn't queue for teleports (" .. tostring(err) .. ")")
+        end
     end
 
     -- Page -------------------------------------------------------------------------
@@ -130,10 +141,15 @@ end)
 if not ok or type(data) ~= "table" then data = {} end
 if data.Rejoin == false then return end
 local env = (type(getgenv) == "function" and getgenv()) or shared
-if env.DawnsUniversal then return end
+if env.DawnsUniversal or env.DawnsAutoLoading then return end
+env.DawnsAutoLoading = true
 env.DawnsAutoLoadReason = "join"
 env.DawnsAutoLoadPrevious = data
-loadstring(game:HttpGet("%sUniversal/main.lua?cb=" .. os.time(), true))()
+local loaded, err = pcall(function()
+    loadstring(game:HttpGet("%sUniversal/main.lua?cb=" .. os.time(), true))()
+end)
+pcall(writefile, "Dawn's Scripthub/AutoLoad status.txt", os.date("%%Y-%%m-%%d %%H:%%M:%%S") .. "  autoexec: "
+    .. (loaded and "loaded" or ("failed: " .. tostring(err))))
 ]]):format(base)
 
     ui.Button(content, "Copy autoexec loader", Next(), function()
