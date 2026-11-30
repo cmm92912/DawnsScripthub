@@ -260,28 +260,18 @@ return function(tab)
 
     -- Notifications ----------------------------------------------------------------
 
-    local notifyScreen = nil
+    -- FTF's notifications have their own position (saved for FTF).
+    if type(settings.NotifyPosition) ~= "table" then settings.NotifyPosition = {} end
+
+    local notifier = Dawn.Fetch("Universal/notifier.lua")(Dawn, {
+        Name = "FTF",
+        Settings = settings.NotifyPosition,
+        Save = function() Dawn.GameConfig.Save() end
+    })
 
     local function Notify(title, text)
-        if not notifyScreen or not notifyScreen.Parent then
-            notifyScreen = Instance.new("ScreenGui")
-            notifyScreen.Name = "DawnsFTFNotify"
-            notifyScreen.ResetOnSpawn = false
-            notifyScreen.DisplayOrder = 50
-            notifyScreen.Parent = Dawn.GuiData.Screen:GetInstance().Parent
-        end
-
         Dawn.Log("Event", "FTF: " .. title .. (text ~= "" and (" - " .. text) or ""))
-
-        pcall(function()
-            GUI.Notify(notifyScreen, {
-                Title = title,
-                Text = text,
-                Type = "Info",
-                Duration = 4,
-                Placement = "TopRight"
-            })
-        end)
+        notifier.Notify(title, text)
     end
 
     local lastComputersLeft = nil
@@ -480,11 +470,7 @@ return function(tab)
     tab:Add(function()
         table.clear(on)
         StopLoop()
-
-        if notifyScreen then
-            notifyScreen:Destroy()
-            notifyScreen = nil
-        end
+        notifier.Destroy()
     end)
 
     -- Modules ------------------------------------------------------------------
@@ -557,6 +543,8 @@ return function(tab)
     ui.Toggle(notifySection, "Computer finished", settings.Notify, "ComputerDone", 2, SaveGame)
     ui.Toggle(notifySection, "Exit opened", settings.Notify, "ExitOpened", 3, SaveGame)
     ui.Toggle(notifySection, "Someone rescued", settings.Notify, "Rescued", 4, SaveGame)
+
+    notifier.BuildSettings(notifySection, 5)
 
     return {
         Update = Update,

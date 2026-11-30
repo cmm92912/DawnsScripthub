@@ -6,6 +6,7 @@
 -- loops) goes to tab:Add(...) so it's stopped before the rebuild.
 -- tab.Data keeps values across rebuilds.
 --
+--   Main   hacking: Never fail (hacking.lua)
 --   ESP    beast, players, computers, freeze pods, exits, vents + notifications (esp.lua)
 --   Tools  game dumps and recordings (for building FTF features)
 
@@ -22,6 +23,14 @@ return function(tab)
     local GUI = tab.GUI
     local Dawn = tab.Dawn
     local ui = Dawn.UI
+
+    -- Main: hacking
+
+    local mainPage = tab:AddTop("Main", "Main")
+    local mainList = ui.ScrollPage(mainPage, "FTFMain")
+    local hackSection = ui.Section(mainList, "Hacking", 1, "FTF.Hacking", true)
+
+    Dawn.Fetch("Games/Flee The Facility/hacking.lua")(tab, hackSection, 1)
 
     -- ESP + notifications
 
