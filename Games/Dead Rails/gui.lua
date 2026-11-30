@@ -1715,8 +1715,8 @@ return function(tab)
         hoverGui = Instance.new("BillboardGui")
         hoverGui.Name = "DawnsDeadRailsHover"
         hoverGui.AlwaysOnTop = true
-        hoverGui.Size = UDim2.fromOffset(160, 66)
-        hoverGui.StudsOffset = Vector3.new(0, 3, 0)
+        hoverGui.Size = UDim2.fromOffset(200, 84)
+        hoverGui.StudsOffset = Vector3.new(0, 1.5, 0)
         hoverGui.Parent = Dawn.GuiData.Screen:GetInstance().Parent
 
         local layout = Instance.new("UIListLayout")
@@ -1734,10 +1734,10 @@ return function(tab)
             local label = Instance.new("TextLabel")
             label.Name = key
             label.BackgroundTransparency = 1
-            label.Size = UDim2.new(1, 0, 0, 20)
+            label.Size = UDim2.new(1, 0, 0, 26)
             label.LayoutOrder = index
             label.Font = Enum.Font.GothamBold
-            label.TextSize = 16
+            label.TextSize = 20
             label.TextStrokeTransparency = 0.3
             label.TextColor3 = colors[key]
             label.Parent = hoverGui
