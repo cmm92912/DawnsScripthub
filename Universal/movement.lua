@@ -1,0 +1,959 @@
+-- Dawn's Scriptbase
+-- Universal/movement.lua
+-- Universal > Movement. Every feature is a module (switch, keybind, Toggle/Hold),
+-- grouped into collapsible sections:
+--   Speed:     walk speed, sprint, jump, infinite jump, gravity, fall speed
+--   Flight:    fly (velocity / CFrame / platform / noclip modes, lock height), vehicle fly
+--   Terrain:   noclip, Jesus (walk on water), spider (walk up walls)
+--   Camera:    freecam, unlock zoom, shift lock (our own, LeftShift by default)
+--   Character: anti-ragdoll, force ragdoll, anti-fling
+--
+-- Switching a feature off puts back exactly what it changed (the values from
+-- before you turned it on, not Roblox's defaults).
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+
+local function GetCharacter()
+    local character = LocalPlayer.Character
+
+    if not character then
+        return nil
+    end
+
+    return character,
+        character:FindFirstChildOfClass("Humanoid"),
+        character:FindFirstChild("HumanoidRootPart")
+end
+
+local function Flat(vector)
+    return Vector3.new(vector.X, 0, vector.Z)
+end
+
+local function Unit(vector)
+    if vector.Magnitude > 0 then
+        return vector.Unit
+    end
+
+    return vector
+end
+
+return function(GUI, page, Options)
+    local modules = Options.Modules
+    local keybinds = Options.Keybinds
+    local ui = Options.UI
+    local addCleanup = Options.AddCleanup
+    local config = Options.Config
+    local log = Options.Log or function() end
+
+    local s = ui.Defaults(config.Section("Movement"), {
+        WalkSpeed = 32,
+        SprintSpeed = 40,
+        JumpPower = 75,
+        JumpHeight = 15,
+        Gravity = 100,
+        FallSpeed = 30,
+        FlySpeed = 60,
+        FlyMode = "Velocity",
+        LockHeight = false,
+        ClimbSpeed = 20,
+        FreecamSpeed = 50,
+        MaxZoom = 400
+    })
+
+    local on = {}
+
+    -- Up is Space; down has its own keybind (LeftControl by default).
+    keybinds.Add("Movement.FlyDown", {
+        Text = "Fly / freecam down",
+        Default = Enum.KeyCode.LeftControl,
+        AllowModifierOnly = true
+    })
+
+    local function KeyDown(key)
+        return key ~= nil and UserInputService:IsKeyDown(key)
+    end
+
+    local function DownKey()
+        local binding = keybinds.GetValue("Movement.FlyDown")
+
+        return binding and binding.Key or nil
+    end
+
+    -- Direction from WASD relative to the camera, plus Space / down key.
+    local function InputDirection(cameraCFrame, allowVertical)
+        if UserInputService:GetFocusedTextBox() then
+            return Vector3.new(0, 0, 0)
+        end
+
+        local look = cameraCFrame.LookVector
+        local right = cameraCFrame.RightVector
+        local move = Vector3.new(0, 0, 0)
+
+        if KeyDown(Enum.KeyCode.W) then move = move + look end
+        if KeyDown(Enum.KeyCode.S) then move = move - look end
+        if KeyDown(Enum.KeyCode.D) then move = move + right end
+        if KeyDown(Enum.KeyCode.A) then move = move - right end
+
+        if not allowVertical then
+            move = Flat(move)
+        else
+            if KeyDown(Enum.KeyCode.Space) then move = move + Vector3.new(0, 1, 0) end
+            if KeyDown(DownKey()) then move = move - Vector3.new(0, 1, 0) end
+        end
+
+        return Unit(move)
+    end
+
+    -- Remembers a property's value the first time it's changed, so it can be put back.
+    local function NewRestorer()
+        local originals = setmetatable({}, {__mode = "k"})
+        local restorer = {}
+
+        function restorer.Set(object, property, value)
+            local saved = originals[object]
+
+            if not saved then
+                saved = {}
+                originals[object] = saved
+            end
+
+            if saved[property] == nil then
+                saved[property] = {Value = object[property]}
+            end
+
+            if object[property] ~= value then
+                object[property] = value
+            end
+        end
+
+        function restorer.Restore(property)
+            for object, saved in pairs(originals) do
+                local entry = saved[property]
+
+                if entry then
+                    saved[property] = nil
+
+                    pcall(function()
+                        object[property] = entry.Value
+                    end)
+                end
+            end
+        end
+
+        return restorer
+    end
+
+    local restore = NewRestorer()
+
+    -- Features ----------------------------------------------------------------
+
+    local features = {}
+
+    -- name: module id suffix. definition: {Name, Section, Start, Stop, Step,
+    -- RenderStep, Stepped, DefaultKey, Mode}
+    local function Feature(id, definition)
+        definition.Id = id
+        table.insert(features, definition)
+
+        modules.Add({
+            Id = "Movement." .. id,
+            Name = definition.Name,
+            Group = "Universal",
+            DefaultKey = definition.DefaultKey,
+            Mode = definition.Mode,
+
+            OnEnable = function()
+                on[id] = true
+
+                if definition.Start then
+                    definition.Start()
+                end
+            end,
+
+            OnDisable = function()
+                on[id] = false
+
+                if definition.Stop then
+                    definition.Stop()
+                end
+            end
+        })
+
+        return definition
+    end
+
+    -- Speed
+
+    local function ApplySpeed()
+        local _, humanoid = GetCharacter()
+
+        if not humanoid then
+            return
+        end
+
+        if on.Sprint then
+            restore.Set(humanoid, "WalkSpeed", s.SprintSpeed)
+        elseif on.WalkSpeed then
+            restore.Set(humanoid, "WalkSpeed", s.WalkSpeed)
+        else
+            restore.Restore("WalkSpeed")
+        end
+    end
+
+    Feature("WalkSpeed", {
+        Name = "Walk speed",
+        Section = "Speed",
+        Step = ApplySpeed,
+        Stop = ApplySpeed
+    })
+
+    Feature("Sprint", {
+        Name = "Sprint",
+        Section = "Speed",
+        Mode = "Hold",
+        Step = ApplySpeed,
+        Stop = ApplySpeed
+    })
+
+    Feature("Jump", {
+        Name = "Jump power",
+        Section = "Speed",
+
+        Step = function()
+            local _, humanoid = GetCharacter()
+
+            if not humanoid then
+                return
+            end
+
+            if humanoid.UseJumpPower then
+                restore.Set(humanoid, "JumpPower", s.JumpPower)
+            else
+                restore.Set(humanoid, "JumpHeight", s.JumpHeight)
+            end
+        end,
+
+        Stop = function()
+            restore.Restore("JumpPower")
+            restore.Restore("JumpHeight")
+        end
+    })
+
+    Feature("InfiniteJump", {
+        Name = "Infinite jump",
+        Section = "Speed"
+    })
+
+    addCleanup(UserInputService.JumpRequest:Connect(function()
+        if on.InfiniteJump then
+            local _, humanoid = GetCharacter()
+
+            if humanoid then
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end))
+
+    Feature("Gravity", {
+        Name = "Gravity",
+        Section = "Speed",
+
+        Step = function()
+            restore.Set(Workspace, "Gravity", s.Gravity)
+        end,
+
+        Stop = function()
+            restore.Restore("Gravity")
+        end
+    })
+
+    Feature("FallSpeed", {
+        Name = "Fall speed limit",
+        Section = "Speed",
+
+        Step = function()
+            local _, _, root = GetCharacter()
+
+            if root then
+                local velocity = root.AssemblyLinearVelocity
+
+                if velocity.Y < -s.FallSpeed then
+                    root.AssemblyLinearVelocity = Vector3.new(velocity.X, -s.FallSpeed, velocity.Z)
+                end
+            end
+        end
+    })
+
+    -- Noclip (also used by the noclip fly mode)
+
+    local noclipParts = setmetatable({}, {__mode = "k"})
+
+    local function NoclipActive()
+        return on.Noclip or (on.Fly and s.FlyMode == "Noclip")
+    end
+
+    local function RestoreCollisions()
+        for part in pairs(noclipParts) do
+            noclipParts[part] = nil
+
+            pcall(function()
+                part.CanCollide = true
+            end)
+        end
+    end
+
+    local function RestoreCollisionsIfIdle()
+        if not NoclipActive() then
+            RestoreCollisions()
+        end
+    end
+
+    addCleanup(RunService.Stepped:Connect(function()
+        if not NoclipActive() then
+            return
+        end
+
+        local character = LocalPlayer.Character
+
+        if not character then
+            return
+        end
+
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") and part.CanCollide then
+                noclipParts[part] = true
+                part.CanCollide = false
+            end
+        end
+    end))
+
+    -- Flight
+
+    local platform = nil
+    local platformY = nil
+
+    local function RemovePlatform()
+        if platform then
+            platform:Destroy()
+            platform = nil
+        end
+
+        platformY = nil
+    end
+
+    local function FlyTarget(humanoid, root)
+        if on.VehicleFly and humanoid and humanoid.SeatPart then
+            return humanoid.SeatPart.AssemblyRootPart or humanoid.SeatPart, true
+        end
+
+        if on.Fly then
+            return root, false
+        end
+
+        return nil
+    end
+
+    local function StepFly(dt)
+        local _, humanoid, root = GetCharacter()
+
+        if not humanoid or not root then
+            return
+        end
+
+        local target, vehicle = FlyTarget(humanoid, root)
+
+        if not target then
+            return
+        end
+
+        local camera = Workspace.CurrentCamera
+        local direction = InputDirection(camera.CFrame, not s.LockHeight)
+        local velocity = direction * s.FlySpeed
+        local mode = vehicle and "Velocity" or s.FlyMode
+
+        if mode == "Velocity" then
+            target.AssemblyLinearVelocity = velocity
+
+        elseif mode == "CFrame" or mode == "Noclip" then
+            restore.Set(humanoid, "PlatformStand", true)
+            target.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            target.CFrame = target.CFrame + velocity * dt
+
+        elseif mode == "Platform" then
+            -- Walk on an invisible part; Space / down key move it.
+            if not platform then
+                platform = Instance.new("Part")
+                platform.Name = "DawnPlatform"
+                platform.Anchored = true
+                platform.CanCollide = true
+                platform.Transparency = 1
+                platform.Size = Vector3.new(6, 1, 6)
+                platform.Parent = Workspace
+                platformY = root.Position.Y - 3.5
+            end
+
+            if not s.LockHeight then
+                if KeyDown(Enum.KeyCode.Space) then platformY = platformY + s.FlySpeed * dt end
+                if KeyDown(DownKey()) then platformY = platformY - s.FlySpeed * dt end
+            end
+
+            platform.CFrame = CFrame.new(root.Position.X, platformY, root.Position.Z)
+
+            local flat = Flat(direction) * s.FlySpeed
+
+            target.AssemblyLinearVelocity = Vector3.new(flat.X, target.AssemblyLinearVelocity.Y, flat.Z)
+        end
+
+        if mode ~= "Platform" then
+            RemovePlatform()
+        end
+    end
+
+    local function StopFly()
+        if not on.Fly and not on.VehicleFly then
+            RemovePlatform()
+            restore.Restore("PlatformStand")
+
+            local _, _, root = GetCharacter()
+
+            if root then
+                root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            end
+        end
+
+        RestoreCollisionsIfIdle()
+    end
+
+    Feature("Fly", {
+        Name = "Fly",
+        Section = "Flight",
+        Step = StepFly,
+        Stop = StopFly
+    })
+
+    Feature("VehicleFly", {
+        Name = "Vehicle fly",
+        Section = "Flight",
+        Step = StepFly,
+        Stop = StopFly
+    })
+
+    -- Terrain
+
+    Feature("Noclip", {
+        Name = "Noclip",
+        Section = "Terrain",
+        Stop = function()
+            RestoreCollisionsIfIdle()
+        end
+    })
+
+    local waterPlatform = nil
+
+    local function RayParams(character)
+        local params = RaycastParams.new()
+
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {character, platform, waterPlatform}
+        params.IgnoreWater = false
+
+        return params
+    end
+
+    Feature("Jesus", {
+        Name = "Walk on water",
+        Section = "Terrain",
+
+        Step = function()
+            local character, _, root = GetCharacter()
+
+            if not root then
+                return
+            end
+
+            local result = Workspace:Raycast(root.Position, Vector3.new(0, -12, 0), RayParams(character))
+
+            if result and result.Material == Enum.Material.Water then
+                if not waterPlatform then
+                    waterPlatform = Instance.new("Part")
+                    waterPlatform.Name = "DawnWaterPlatform"
+                    waterPlatform.Anchored = true
+                    waterPlatform.CanCollide = true
+                    waterPlatform.Transparency = 1
+                    waterPlatform.Size = Vector3.new(10, 1, 10)
+                    waterPlatform.Parent = Workspace
+                end
+
+                waterPlatform.CFrame = CFrame.new(root.Position.X, result.Position.Y - 0.5, root.Position.Z)
+
+            elseif waterPlatform then
+                waterPlatform.CFrame = CFrame.new(0, -10000, 0)
+            end
+        end,
+
+        Stop = function()
+            if waterPlatform then
+                waterPlatform:Destroy()
+                waterPlatform = nil
+            end
+        end
+    })
+
+    Feature("Spider", {
+        Name = "Spider (walk up walls)",
+        Section = "Terrain",
+
+        Step = function()
+            local character, humanoid, root = GetCharacter()
+
+            if not humanoid or not root then
+                return
+            end
+
+            local moving = humanoid.MoveDirection
+
+            if moving.Magnitude < 0.1 then
+                return
+            end
+
+            local result = Workspace:Raycast(root.Position, Unit(moving) * 2.5, RayParams(character))
+
+            if result and result.Normal.Y < 0.5 then
+                local velocity = root.AssemblyLinearVelocity
+
+                root.AssemblyLinearVelocity = Vector3.new(velocity.X, s.ClimbSpeed, velocity.Z)
+            end
+        end
+    })
+
+    -- Camera
+
+    local freecam = nil
+
+    Feature("Freecam", {
+        Name = "Freecam",
+        Section = "Camera",
+
+        Start = function()
+            local camera = Workspace.CurrentCamera
+            local _, _, root = GetCharacter()
+            local look = camera.CFrame.LookVector
+
+            freecam = {
+                Position = camera.CFrame.Position,
+                Yaw = math.atan2(-look.X, -look.Z),
+                Pitch = math.asin(math.clamp(look.Y, -1, 1))
+            }
+
+            restore.Set(camera, "CameraType", Enum.CameraType.Scriptable)
+
+            -- Keep the character still while the camera moves.
+            if root then
+                restore.Set(root, "Anchored", true)
+            end
+        end,
+
+        RenderStep = function(dt)
+            if not freecam then
+                return
+            end
+
+            local camera = Workspace.CurrentCamera
+
+            if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+                local delta = UserInputService:GetMouseDelta()
+
+                UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+                freecam.Yaw = freecam.Yaw - math.rad(delta.X * 0.3)
+                freecam.Pitch = math.clamp(freecam.Pitch - math.rad(delta.Y * 0.3), -1.4, 1.4)
+            elseif not on.ShiftLock then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            end
+
+            local rotation = CFrame.Angles(0, freecam.Yaw, 0) * CFrame.Angles(freecam.Pitch, 0, 0)
+            local direction = InputDirection(rotation, true)
+
+            freecam.Position = freecam.Position + direction * s.FreecamSpeed * dt
+
+            restore.Set(camera, "CameraType", Enum.CameraType.Scriptable)
+            camera.CFrame = CFrame.new(freecam.Position) * rotation
+        end,
+
+        Stop = function()
+            freecam = nil
+            restore.Restore("CameraType")
+            restore.Restore("Anchored")
+
+            if not on.ShiftLock then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            end
+        end
+    })
+
+    Feature("UnlockZoom", {
+        Name = "Unlock zoom",
+        Section = "Camera",
+
+        Step = function()
+            restore.Set(LocalPlayer, "CameraMaxZoomDistance", s.MaxZoom)
+            restore.Set(LocalPlayer, "CameraMinZoomDistance", 0.5)
+
+            if LocalPlayer.CameraMode == Enum.CameraMode.LockFirstPerson then
+                restore.Set(LocalPlayer, "CameraMode", Enum.CameraMode.Classic)
+            end
+        end,
+
+        Stop = function()
+            restore.Restore("CameraMaxZoomDistance")
+            restore.Restore("CameraMinZoomDistance")
+            restore.Restore("CameraMode")
+        end
+    })
+
+    -- Our own shift lock. Roblox's is turned off while ours is on.
+    Feature("ShiftLock", {
+        Name = "Shift lock",
+        Section = "Camera",
+        DefaultKey = Enum.KeyCode.LeftShift,
+
+        Start = function()
+            restore.Set(LocalPlayer, "DevEnableMouseLock", false)
+        end,
+
+        RenderStep = function()
+            local _, humanoid, root = GetCharacter()
+
+            if freecam or not humanoid or not root then
+                return
+            end
+
+            UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+
+            restore.Set(humanoid, "AutoRotate", false)
+            restore.Set(humanoid, "CameraOffset", Vector3.new(1.75, 0, 0))
+
+            local look = Flat(Workspace.CurrentCamera.CFrame.LookVector)
+
+            if look.Magnitude > 0 then
+                local position = root.Position
+
+                root.CFrame = CFrame.lookAt(position, position + look)
+            end
+        end,
+
+        Stop = function()
+            restore.Restore("DevEnableMouseLock")
+            restore.Restore("AutoRotate")
+            restore.Restore("CameraOffset")
+
+            if not freecam then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            end
+        end
+    })
+
+    -- Character
+
+    local RAGDOLL_STATES = {
+        Enum.HumanoidStateType.FallingDown,
+        Enum.HumanoidStateType.Ragdoll
+    }
+
+    local antiRagdollHumanoid = nil
+
+    Feature("AntiRagdoll", {
+        Name = "Anti-ragdoll / anti-stun",
+        Section = "Character",
+
+        Step = function()
+            local _, humanoid = GetCharacter()
+
+            if not humanoid or on.ForceRagdoll then
+                return
+            end
+
+            if antiRagdollHumanoid ~= humanoid then
+                antiRagdollHumanoid = humanoid
+
+                for _, state in ipairs(RAGDOLL_STATES) do
+                    humanoid:SetStateEnabled(state, false)
+                end
+            end
+
+            local state = humanoid:GetState()
+
+            if state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Ragdoll then
+                humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+
+            -- Stuns often freeze you with PlatformStand.
+            if humanoid.PlatformStand and not on.Fly then
+                humanoid.PlatformStand = false
+            end
+        end,
+
+        Stop = function()
+            if antiRagdollHumanoid then
+                for _, state in ipairs(RAGDOLL_STATES) do
+                    pcall(function()
+                        antiRagdollHumanoid:SetStateEnabled(state, true)
+                    end)
+                end
+
+                antiRagdollHumanoid = nil
+            end
+        end
+    })
+
+    -- Real ragdoll: joints become ball sockets until it's switched off.
+    local ragdoll = nil
+
+    local function Unragdoll()
+        if not ragdoll then
+            return
+        end
+
+        for _, motor in ipairs(ragdoll.Motors) do
+            pcall(function()
+                motor.Enabled = true
+            end)
+        end
+
+        for _, object in ipairs(ragdoll.Created) do
+            pcall(function()
+                object:Destroy()
+            end)
+        end
+
+        local humanoid = ragdoll.Humanoid
+
+        ragdoll = nil
+
+        pcall(function()
+            humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, true)
+            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+    end
+
+    local function Ragdoll(character, humanoid)
+        ragdoll = {Character = character, Humanoid = humanoid, Motors = {}, Created = {}}
+
+        for _, motor in ipairs(character:GetDescendants()) do
+            if motor:IsA("Motor6D") and motor.Part0 and motor.Part1
+                and motor.Name ~= "RootJoint" and motor.Name ~= "Root" then
+
+                local a0 = Instance.new("Attachment")
+                a0.CFrame = motor.C0
+                a0.Parent = motor.Part0
+
+                local a1 = Instance.new("Attachment")
+                a1.CFrame = motor.C1
+                a1.Parent = motor.Part1
+
+                local socket = Instance.new("BallSocketConstraint")
+                socket.Attachment0 = a0
+                socket.Attachment1 = a1
+                socket.Parent = motor.Parent
+
+                motor.Enabled = false
+
+                table.insert(ragdoll.Motors, motor)
+                table.insert(ragdoll.Created, a0)
+                table.insert(ragdoll.Created, a1)
+                table.insert(ragdoll.Created, socket)
+            end
+        end
+
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, false)
+        humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+    end
+
+    Feature("ForceRagdoll", {
+        Name = "Force ragdoll",
+        Section = "Character",
+
+        Step = function()
+            local character, humanoid = GetCharacter()
+
+            if not humanoid then
+                return
+            end
+
+            if not ragdoll or ragdoll.Character ~= character then
+                Unragdoll()
+                Ragdoll(character, humanoid)
+            end
+
+            if humanoid:GetState() ~= Enum.HumanoidStateType.Physics then
+                humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+            end
+        end,
+
+        Stop = Unragdoll
+    })
+
+    local flingParts = setmetatable({}, {__mode = "k"})
+
+    Feature("AntiFling", {
+        Name = "Anti-fling",
+        Section = "Character",
+
+        Stepped = function()
+            -- Other players can't push you if their parts don't collide with you.
+            for _, player in ipairs(Players:GetPlayers()) do
+                if player ~= LocalPlayer and player.Character then
+                    for _, part in ipairs(player.Character:GetDescendants()) do
+                        if part:IsA("BasePart") and part.CanCollide then
+                            flingParts[part] = true
+                            part.CanCollide = false
+                        end
+                    end
+                end
+            end
+
+            -- And if something spins you up anyway, stop it.
+            local _, _, root = GetCharacter()
+
+            if root and root.AssemblyAngularVelocity.Magnitude > 50 then
+                root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+            end
+        end,
+
+        Stop = function()
+            for part in pairs(flingParts) do
+                flingParts[part] = nil
+
+                pcall(function()
+                    part.CanCollide = true
+                end)
+            end
+        end
+    })
+
+    -- One loop each for all features (only runs features that are on).
+
+    local function RunAll(field, ...)
+        for _, feature in ipairs(features) do
+            if on[feature.Id] and feature[field] then
+                local ok, err = pcall(feature[field], ...)
+
+                if not ok and not feature.Warned then
+                    feature.Warned = true
+                    log("Warning", feature.Name .. ": " .. tostring(err))
+                end
+            end
+        end
+    end
+
+    addCleanup(RunService.Heartbeat:Connect(function(dt)
+        RunAll("Step", dt)
+    end))
+
+    addCleanup(RunService.RenderStepped:Connect(function(dt)
+        RunAll("RenderStep", dt)
+    end))
+
+    addCleanup(RunService.Stepped:Connect(function(_, dt)
+        RunAll("Stepped", dt)
+    end))
+
+    -- Page ----------------------------------------------------------------------
+
+    local list = ui.ScrollPage(page, "MovementList")
+    local rows = {}
+
+    local SECTIONS = {"Speed", "Flight", "Terrain", "Camera", "Character"}
+    local contents = {}
+
+    for index, name in ipairs(SECTIONS) do
+        contents[name] = ui.Section(list, name, index, "Movement." .. name, index == 1)
+    end
+
+    local orders = {}
+
+    local function NextOrder(section)
+        orders[section] = (orders[section] or 0) + 1
+        return orders[section]
+    end
+
+    local function Row(id)
+        for _, feature in ipairs(features) do
+            if feature.Id == id then
+                rows[id] = modules.CreateRow("Movement." .. id, contents[feature.Section], {
+                    Text = feature.Name,
+                    LayoutOrder = NextOrder(feature.Section)
+                })
+
+                return rows[id]
+            end
+        end
+    end
+
+    local function Slider(section, text, key, range)
+        return ui.Slider(contents[section], text, s, key, NextOrder(section), range)
+    end
+
+    -- Speed
+    Row("WalkSpeed")
+    Slider("Speed", "Walk speed", "WalkSpeed", {Min = 0, Max = 200, TypeMax = 10000})
+    Row("Sprint")
+    Slider("Speed", "Sprint speed", "SprintSpeed", {Min = 0, Max = 200, TypeMax = 10000})
+    Row("Jump")
+    Slider("Speed", "Jump power", "JumpPower", {Min = 0, Max = 500, TypeMax = 10000})
+    Slider("Speed", "Jump height (games that use height)", "JumpHeight", {Min = 0, Max = 200, Step = 0.5, TypeMax = 5000})
+    Row("InfiniteJump")
+    Row("Gravity")
+    Slider("Speed", "Gravity (Roblox default 196.2)", "Gravity", {Min = 0, Max = 400, Step = 0.5, TypeMax = 10000})
+    Row("FallSpeed")
+    Slider("Speed", "Max fall speed", "FallSpeed", {Min = 0, Max = 200, TypeMax = 5000})
+
+    -- Flight
+    Row("Fly")
+    ui.Choice(contents.Flight, "Fly mode", s, "FlyMode", NextOrder("Flight"), {
+        {Text = "Velocity (smooth)", Value = "Velocity"},
+        {Text = "CFrame (snappy)", Value = "CFrame"},
+        {Text = "Platform", Value = "Platform"},
+        {Text = "Noclip", Value = "Noclip"}
+    }, function()
+        RemovePlatform()
+        restore.Restore("PlatformStand")
+        RestoreCollisionsIfIdle()
+    end)
+    Slider("Flight", "Fly speed", "FlySpeed", {Min = 1, Max = 300, TypeMax = 10000})
+    ui.Toggle(contents.Flight, "Lock height (no up/down)", s, "LockHeight", NextOrder("Flight"))
+    Row("VehicleFly")
+    ui.Label(contents.Flight, "WASD to move, Space up, the \"Fly / freecam down\" keybind down (LeftControl).",
+        NextOrder("Flight"), {Faded = true, Height = 34})
+
+    -- Terrain
+    Row("Noclip")
+    Row("Jesus")
+    Row("Spider")
+    Slider("Terrain", "Climb speed", "ClimbSpeed", {Min = 1, Max = 100, TypeMax = 1000})
+
+    -- Camera
+    Row("Freecam")
+    Slider("Camera", "Freecam speed", "FreecamSpeed", {Min = 1, Max = 300, TypeMax = 10000})
+    ui.Label(contents.Camera, "Freecam: WASD + Space / down key to move, hold right mouse to look.",
+        NextOrder("Camera"), {Faded = true, Height = 34})
+    Row("UnlockZoom")
+    Slider("Camera", "Max zoom distance", "MaxZoom", {Min = 20, Max = 1000, TypeMax = 100000})
+    Row("ShiftLock")
+
+    -- Character
+    Row("AntiRagdoll")
+    Row("ForceRagdoll")
+    Row("AntiFling")
+
+    return {
+        Rows = rows,
+        IsOn = function(id)
+            return on[id] == true
+        end
+    }
+end

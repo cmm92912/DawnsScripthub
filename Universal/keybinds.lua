@@ -120,7 +120,8 @@ return function(GUI, GuiData, page, Options)
 
             AllowMouse = entry.Options.AllowMouse == true,
             AllowGamepad = false,
-            AllowModifiers = entry.Options.AllowModifiers ~= false
+            AllowModifiers = entry.Options.AllowModifiers ~= false,
+            AllowModifierOnly = entry.Options.AllowModifierOnly == true
         }
 
         for key, value in pairs(extra or {}) do
@@ -206,8 +207,8 @@ return function(GUI, GuiData, page, Options)
     end
 
     -- options: Text, Default (KeyCode or {Key, Control, Shift, Alt}), OnPress,
-    -- OnRelease, OnHold, AlwaysShow, AllowMouse, AllowModifiers, AllowProcessed,
-    -- AllowWhileTyping, Order
+    -- OnRelease, OnHold, AlwaysShow, AllowMouse, AllowModifiers, AllowModifierOnly
+    -- (a lone Shift/Ctrl/Alt key), AllowProcessed, AllowWhileTyping, Order
     function api.Add(name, options)
         assert(type(name) == "string" and name ~= "", "Keybind name must be a string")
         assert(not entries[name], "Keybind already exists: " .. name)

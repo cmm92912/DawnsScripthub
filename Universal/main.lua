@@ -150,6 +150,9 @@ local CreateModules = Fetch("Universal/modules.lua")
 local BuildActiveModules = Fetch("Universal/activemodules.lua")
 local BuildDebugTab = Fetch("Universal/debugtab.lua")
 local BuildESP = Fetch("Universal/esp.lua")
+local CreateUI = Fetch("Universal/ui.lua")
+local BuildMovement = Fetch("Universal/movement.lua")
+local BuildTeleport = Fetch("Universal/teleport.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -441,8 +444,10 @@ end
 Placeholder(layout:AddTop("Universal", "Main", "Main"), "Universal tools will go here.")
 
 local espPage = layout:AddTop("Universal", "ESP", "ESP")
+local movementPage = layout:AddTop("Universal", "Movement", "Movement")
+local teleportPage = layout:AddTop("Universal", "Teleport", "Teleport")
 
-for _, name in ipairs({"Movement", "Misc"}) do
+for _, name in ipairs({"Misc"}) do
     Placeholder(layout:AddTop("Universal", name, name), name .. " tools will go here.")
 end
 
@@ -653,6 +658,33 @@ local ESP = BuildESP(GUI, GuiData, espPage, {
     end
 })
 
+-- Universal > Movement and Universal > Teleport
+
+local UI = CreateUI(GUI, Style, Config)
+
+local function AddModuleCleanup(resource)
+    return ModuleCleanup:Add(resource)
+end
+
+local Movement = BuildMovement(GUI, movementPage, {
+    Modules = Modules,
+    Keybinds = Keybinds,
+    UI = UI,
+    Config = Config,
+    Log = Log,
+    AddCleanup = AddModuleCleanup
+})
+
+local Teleport = BuildTeleport(GUI, teleportPage, {
+    Modules = Modules,
+    UI = UI,
+    Config = Config,
+    GameConfig = GameConfig,
+    Style = Style,
+    Log = Log,
+    AddCleanup = AddModuleCleanup
+})
+
 -- Game list helpers
 
 local function ListHas(list, value)
@@ -797,6 +829,9 @@ Dawn.Config = Config
 Dawn.GameConfig = GameConfig
 Dawn.Log = Log
 Dawn.ESP = ESP
+Dawn.Movement = Movement
+Dawn.Teleport = Teleport
+Dawn.UI = UI
 
 -- Dawn.AddModule({Id, Name, Group, OnEnable, OnDisable, DefaultKey, Mode})
 -- Game scripts should use tab:AddModule instead, so the module belongs to the game.

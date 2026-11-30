@@ -137,6 +137,7 @@ return function(GUI, Options)
         keybinds.Add(KeybindName(id), {
             Text = module.Group == "Universal" and module.Name or (module.Group .. ": " .. module.Name),
             Default = definition.DefaultKey,
+            AllowModifierOnly = true,
 
             OnPress = function()
                 if module.Mode == "Hold" then
