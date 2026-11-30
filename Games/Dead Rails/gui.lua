@@ -1548,6 +1548,8 @@ return function(tab)
     end
 
     local function DumpItemData()
+        Dawn.Log("Event", "Item data: reading the game's item files (can take a bit)...")
+
         local lines = {"Dawn's Scripthub - Dead Rails item data", "Date: " .. os.date("%Y-%m-%d %H:%M:%S"), ""}
         local roots = {}
         local shared = ReplicatedStorage:FindFirstChild("Shared")
@@ -1581,7 +1583,24 @@ return function(tab)
                 if not done[module] then
                     done[module] = true
 
-                    local success, result = pcall(require, module)
+                    -- Some modules wait forever for things; give each 1.5s.
+                    local success, result, finished = false, "timed out", false
+
+                    task.spawn(function()
+                        local okRequire, value = pcall(require, module)
+
+                        success, result, finished = okRequire, value, true
+                    end)
+
+                    local waited = 0
+
+                    while not finished and waited < 1.5 do
+                        waited = waited + task.wait()
+                    end
+
+                    if not finished then
+                        success, result = false, "timed out"
+                    end
 
                     table.insert(lines, "== " .. module:GetFullName())
 
