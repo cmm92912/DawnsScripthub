@@ -8,6 +8,7 @@
 --   Terrain:   noclip, Jesus (walk on water), spider (walk up walls)
 --   Camera:    freecam, unlock zoom, shift lock (our own, LeftShift by default)
 --   Character: anti-ragdoll, force ragdoll, anti-fling
+--   Clips:     dance clip (/e dance2) and laugh clip (/e laugh) wall glitches, R6 only
 --
 -- Switching a feature off puts back exactly what it changed (the values from
 -- before you turned it on, not Roblox's defaults).
@@ -65,7 +66,14 @@ return function(GUI, page, Options)
         FreecamSpeed = 50,
         MaxZoom = 400,
         HoverControl = true,
-        HoverSpeed = 20
+        HoverSpeed = 20,
+        DanceTurnTime = 0.6,
+        DanceHoldTime = 0.5,
+        LaughTime = 0.9,
+        LaughHoldTime = 0.5,
+        LaughSnapCamera = true,
+        ClipStopEmote = true,
+        ClipStrictCheck = true
     })
 
     local on = {}
@@ -874,6 +882,283 @@ return function(GUI, page, Options)
         end
     })
 
+    -- Clips ---------------------------------------------------------------------
+    -- Macros for the R6 emote wall glitches. Each press runs once, then the module
+    -- switches itself back off.
+    --   Dance clip: face the wall, press. Plays dance2; when the right foot lands,
+    --               snaps 90 degrees left (like shift lock) and holds right.
+    --   Laugh clip: back against the wall (facing away), press. Plays laugh; when
+    --               the head is all the way back, shift lock snap + walk backwards
+    --               + jump in the same frame.
+
+    -- Roblox's default R6 emote animation ids. A game with a different emote under
+    -- the same name is treated as "not identical" and the clip stops.
+    local EMOTE_IDS = {
+        dance2 = {["182436842"] = true, ["182491248"] = true, ["182491277"] = true},
+        laugh = {["129423131"] = true}
+    }
+
+    local clipRun = nil
+
+    local function AnimationNumber(id)
+        return tostring(id or ""):match("(%d+)%s*$")
+    end
+
+    -- Finds the emote in the character's Animate script and checks it's the real one.
+    local function FindEmote(character, humanoid, emote)
+        if humanoid.RigType ~= Enum.HumanoidRigType.R6 then
+            return nil, "you need an R6 avatar (this game gave you R15)"
+        end
+
+        local animate = character:FindFirstChild("Animate")
+        local holder = animate and animate:FindFirstChild(emote)
+
+        if not holder then
+            return nil, "this game has no /e " .. emote .. " emote"
+        end
+
+        local animations = {}
+
+        for _, child in ipairs(holder:GetChildren()) do
+            if child:IsA("Animation") then
+                local number = AnimationNumber(child.AnimationId)
+
+                if s.ClipStrictCheck and not EMOTE_IDS[emote][number or ""] then
+                    return nil, "/e " .. emote .. " in this game isn't the normal one (animation "
+                        .. tostring(number) .. ")"
+                end
+
+                table.insert(animations, child)
+            end
+        end
+
+        if #animations == 0 then
+            return nil, "/e " .. emote .. " has no animation in this game"
+        end
+
+        -- Roblox picks one of the variants at random too; they're the same motion.
+        return animations[1]
+    end
+
+    local function StartEmote(humanoid, animation, emote)
+        local animator = humanoid:FindFirstChildOfClass("Animator") or humanoid
+
+        -- Stop whatever else is playing, like the real emote command does.
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+            track:Stop(0)
+        end
+
+        local track = animator:LoadAnimation(animation)
+
+        track.Priority = Enum.AnimationPriority.Action
+        track:Play(0)
+
+        -- Make sure it's actually our emote playing.
+        local waited = 0
+
+        while waited < 1 do
+            if track.IsPlaying and track.Length > 0 then
+                break
+            end
+
+            waited = waited + task.wait()
+        end
+
+        if not track.IsPlaying or track.Length <= 0 then
+            track:Stop(0)
+            return nil, "the " .. emote .. " emote didn't play"
+        end
+
+        local wanted = AnimationNumber(animation.AnimationId)
+
+        for _, other in ipairs(animator:GetPlayingAnimationTracks()) do
+            if other ~= track and other.Animation and other.Priority == Enum.AnimationPriority.Action
+                and AnimationNumber(other.Animation.AnimationId) ~= wanted then
+                track:Stop(0)
+                return nil, "a different animation took over"
+            end
+        end
+
+        return track
+    end
+
+    -- Holds a direction (and facing) every frame until stopped.
+    local function HoldMove(run, humanoid, root, facing, direction, duration)
+        local elapsed = 0
+
+        while elapsed < duration and not run.Cancelled do
+            root.CFrame = CFrame.lookAt(root.Position, root.Position + facing)
+            humanoid:Move(direction, false)
+
+            elapsed = elapsed + RunService.RenderStepped:Wait()
+        end
+
+        humanoid:Move(Vector3.new(0, 0, 0), false)
+    end
+
+    local function RunClip(id, emote)
+        if clipRun then
+            return
+        end
+
+        local run = {Id = id}
+        clipRun = run
+
+        task.spawn(function()
+            local character, humanoid, root = GetCharacter()
+            local track = nil
+            local startPosition = root and root.Position
+            local autoRotate = humanoid and humanoid.AutoRotate
+
+            local function Finish(ok, message)
+                if humanoid then
+                    pcall(function()
+                        humanoid:Move(Vector3.new(0, 0, 0), false)
+                        humanoid.AutoRotate = autoRotate
+                    end)
+                end
+
+                if track and s.ClipStopEmote then
+                    pcall(function()
+                        track:Stop()
+                    end)
+                end
+
+                log(ok and "Event" or "Warning", (emote == "dance2" and "Dance clip: " or "Laugh clip: ") .. message)
+
+                if clipRun == run then
+                    clipRun = nil
+                end
+
+                if modules.IsEnabled("Movement." .. id) then
+                    modules.SetEnabled("Movement." .. id, false)
+                end
+            end
+
+            if not humanoid or not root or humanoid.Health <= 0 then
+                return Finish(false, "didn't work, no character")
+            end
+
+            local animation, problem = FindEmote(character, humanoid, emote)
+
+            if not animation then
+                return Finish(false, "didn't work, " .. problem)
+            end
+
+            local err
+            track, err = StartEmote(humanoid, animation, emote)
+
+            if not track then
+                return Finish(false, "didn't work, " .. err)
+            end
+
+            humanoid.AutoRotate = false
+
+            local startFacing = Flat(root.CFrame.LookVector)
+            local triggerAt = emote == "dance2" and s.DanceTurnTime or s.LaughTime
+
+            -- Keep still and keep facing the same way until the moment.
+            while track.TimePosition < triggerAt and track.IsPlaying and not run.Cancelled do
+                root.CFrame = CFrame.lookAt(root.Position, root.Position + startFacing)
+                humanoid:Move(Vector3.new(0, 0, 0), false)
+                RunService.RenderStepped:Wait()
+            end
+
+            if run.Cancelled then
+                return Finish(false, "cancelled")
+            end
+
+            if not track.IsPlaying then
+                return Finish(false, "didn't work, the emote stopped early (lower the timing)")
+            end
+
+            if emote == "dance2" then
+                -- Sharp 90 degree turn left, then hold right.
+                local facing = Flat((CFrame.lookAt(Vector3.new(), startFacing) * CFrame.Angles(0, math.rad(90), 0)).LookVector)
+                local right = Flat(CFrame.lookAt(Vector3.new(), facing).RightVector)
+
+                root.CFrame = CFrame.lookAt(root.Position, root.Position + facing)
+                HoldMove(run, humanoid, root, facing, Unit(right), s.DanceHoldTime)
+            else
+                -- Shift lock snap, back up and jump, all in the same frame.
+                local facing = startFacing
+
+                if s.LaughSnapCamera then
+                    local look = Flat(Workspace.CurrentCamera.CFrame.LookVector)
+
+                    if look.Magnitude > 0 then
+                        facing = look.Unit
+                    end
+                end
+
+                root.CFrame = CFrame.lookAt(root.Position, root.Position + facing)
+                humanoid.Jump = true
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+                HoldMove(run, humanoid, root, facing, Unit(-facing), s.LaughHoldTime)
+            end
+
+            if run.Cancelled then
+                return Finish(false, "cancelled")
+            end
+
+            -- Did we end up on the other side of something?
+            local _, _, endRoot = GetCharacter()
+            local moved = endRoot and (endRoot.Position - startPosition) or Vector3.new()
+            local through = false
+
+            if moved.Magnitude > 0.5 then
+                local params = RaycastParams.new()
+
+                params.FilterType = Enum.RaycastFilterType.Exclude
+                params.FilterDescendantsInstances = {character}
+
+                through = Workspace:Raycast(startPosition, moved, params) ~= nil
+            end
+
+            if through then
+                Finish(true, "went through!")
+            else
+                Finish(false, "didn't go through, try adjusting the timing")
+            end
+        end)
+    end
+
+    Feature("DanceClip", {
+        Name = "Dance clip (/e dance2)",
+        Section = "Clips",
+
+        Start = function()
+            RunClip("DanceClip", "dance2")
+        end,
+
+        Stop = function()
+            if clipRun and clipRun.Id == "DanceClip" then
+                clipRun.Cancelled = true
+            end
+        end
+    })
+
+    Feature("LaughClip", {
+        Name = "Laugh clip (/e laugh)",
+        Section = "Clips",
+
+        Start = function()
+            RunClip("LaughClip", "laugh")
+        end,
+
+        Stop = function()
+            if clipRun and clipRun.Id == "LaughClip" then
+                clipRun.Cancelled = true
+            end
+        end
+    })
+
+    addCleanup(function()
+        if clipRun then
+            clipRun.Cancelled = true
+        end
+    end)
+
     -- One loop each for all features (only runs features that are on).
 
     local function RunAll(field, ...)
@@ -906,7 +1191,7 @@ return function(GUI, page, Options)
     local list = ui.ScrollPage(page, "MovementList")
     local rows = {}
 
-    local SECTIONS = {"Speed", "Flight", "Terrain", "Camera", "Character"}
+    local SECTIONS = {"Speed", "Flight", "Terrain", "Camera", "Character", "Clips"}
     local contents = {}
 
     for index, name in ipairs(SECTIONS) do
@@ -991,6 +1276,19 @@ return function(GUI, page, Options)
     Row("AntiRagdoll")
     Row("ForceRagdoll")
     Row("AntiFling")
+
+    -- Clips
+    ui.Label(contents.Clips, "R6 only. Dance: face the wall, press. Laugh: back against the wall, press. "
+        .. "Tune the timing if you don't go through.", NextOrder("Clips"), {Faded = true, Height = 46})
+    Row("DanceClip")
+    Slider("Clips", "Dance turn time (right foot lands)", "DanceTurnTime", {Min = 0.1, Max = 2, Step = 0.05})
+    Slider("Clips", "Dance hold-right time", "DanceHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
+    Row("LaughClip")
+    Slider("Clips", "Laugh time (head all the way back)", "LaughTime", {Min = 0.1, Max = 3, Step = 0.05})
+    Slider("Clips", "Laugh hold-back time", "LaughHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
+    ui.Toggle(contents.Clips, "Laugh: shift lock snap to camera", s, "LaughSnapCamera", NextOrder("Clips"))
+    ui.Toggle(contents.Clips, "Stop the emote afterwards", s, "ClipStopEmote", NextOrder("Clips"))
+    ui.Toggle(contents.Clips, "Only use the normal Roblox emotes", s, "ClipStrictCheck", NextOrder("Clips"))
 
     return {
         Rows = rows,
