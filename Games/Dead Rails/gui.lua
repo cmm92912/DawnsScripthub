@@ -336,6 +336,11 @@ return function(tab)
     -- LightingPresets.<Name>.Day/Night) closest to the current lighting.
     local PRESET_KEYS = {"Ambient", "OutdoorAmbient", "ColorShift_Top"}
 
+    -- Friendlier names for some presets.
+    local PRESET_NAMES = {
+        BloodMoon = "Blood Moon - Vampires"
+    }
+
     local function ColorDistance(a, b)
         if typeof(a) ~= "Color3" or typeof(b) ~= "Color3" then
             return 0
@@ -374,7 +379,7 @@ return function(tab)
             end
         end
 
-        return best and Pretty(best) or nil
+        return best and (PRESET_NAMES[best] or Pretty(best)) or nil
     end
 
     -- Fallback: which night enemies are out.
@@ -630,6 +635,7 @@ return function(tab)
     if type(esp.ClassColors) ~= "table" then esp.ClassColors = {} end
     if type(esp.TypeColors) ~= "table" then esp.TypeColors = {} end
     if type(esp.Unchecked) ~= "table" then esp.Unchecked = {} end
+    if type(esp.Seen) ~= "table" then esp.Seen = {} end
     if type(esp.MaxDistance) ~= "number" then esp.MaxDistance = 2000 end
     if type(esp.MaxChams) ~= "number" then esp.MaxChams = 31 end
     if esp.ShowDistance == nil then esp.ShowDistance = true end
@@ -726,12 +732,50 @@ return function(tab)
             end
         end
 
-        -- Entities: NPC models (with a Humanoid) anywhere under Assets.NPCs.
-        local npcs = assets and assets:FindFirstChild("NPCs")
+        -- Entities: the round's creatures aren't stored on the client, so the list
+        -- comes from (1) their animation folders, (2) the game's entity enums, and
+        -- (3) every type you've ever seen (remembered between rounds).
+        local animations = assets and assets:FindFirstChild("EntityAnimations")
 
-        for _, model in ipairs(npcs and npcs:GetDescendants() or {}) do
-            if model:IsA("Model") and model:FindFirstChildOfClass("Humanoid") then
-                AddEntityType(TypeName(model))
+        for _, folder in ipairs(animations and animations:GetChildren() or {}) do
+            AddEntityType(Pretty(folder.Name))
+        end
+
+        local shared = ReplicatedStorage:FindFirstChild("Shared")
+        local enums = shared and shared:FindFirstChild("EntityEnums", true)
+
+        if enums and enums:IsA("ModuleScript") then
+            local ok, result = pcall(require, enums)
+
+            -- Enum style tables: Name = "Name".
+            local function Walk(value, depth)
+                if type(value) ~= "table" or depth > 3 then
+                    return
+                end
+
+                for key, inner in pairs(value) do
+                    if type(key) == "string" and inner == key and key:match("^%u%a+$") then
+                        AddEntityType(Pretty(key))
+                    else
+                        Walk(inner, depth + 1)
+                    end
+                end
+            end
+
+            if ok then
+                pcall(Walk, result, 0)
+            end
+        end
+
+        for _, typeName in ipairs({"Runner", "Rifle Soldier", "Turret Soldier"}) do
+            AddEntityType(typeName)
+        end
+
+        for key in pairs(esp.Seen) do
+            local class, typeName = key:match("^(%a+)/(.+)$")
+
+            if class and typeLists[class] then
+                AddType(class, typeName)
             end
         end
     end
@@ -770,6 +814,11 @@ return function(tab)
 
             if LISTED[class] then
                 AddType(class, typeName)
+
+                if not esp.Seen[Key(class, typeName)] then
+                    esp.Seen[Key(class, typeName)] = true
+                    Save()
+                end
             end
 
             if enabled[class] and (not LISTED[class] or IsChecked(class, typeName)) then
