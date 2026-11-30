@@ -1908,6 +1908,112 @@ return function(tab)
     ui.Label(hoverSection, "Yellow $ = shop price, green $ = sell price, yellow % = fuel when burned. "
         .. "Coal is 60 fuel; set max fuel so coal matches what the gauge shows.", 3, {Faded = true, Height = 48})
 
+    -- Auto collect ----------------------------------------------------------------------
+    -- Bonds are picked up with Actionable:FireServer(model.ServerEntityId); the server
+    -- answers Actionable(true/false, id). Range limit unknown yet, so the log reports
+    -- accepted / refused pickups with distance to find it.
+
+    if settings.AutoBonds == nil then settings.AutoBonds = false end
+    if settings.BondRange == nil then settings.BondRange = 10000 end
+
+    local collectSection = ui.Section(list, "Auto collect", 6, "DeadRails.Collect", true)
+    local pending = {} -- [id] = {Time, Distance}
+
+    local function ActionableRemote()
+        local folder = ReplicatedStorage:FindFirstChild("Shared")
+        for _, name in ipairs({"Universe", "Network", "RemoteEvent", "Actionable"}) do
+            folder = folder and folder:FindFirstChild(name)
+        end
+        return folder
+    end
+
+    local function FindBonds()
+        local found = {}
+        local folders = {Workspace:FindFirstChild("ObjectModels"), Workspace:FindFirstChild("RuntimeItems")}
+
+        for _, folder in ipairs(folders) do
+            for _, model in ipairs(folder and folder:GetChildren() or {}) do
+                if model.Name == "bond" and model:GetAttribute("ServerEntityId") then
+                    table.insert(found, model)
+                end
+            end
+        end
+
+        return found
+    end
+
+    local function CollectBonds(range, verbose)
+        local remote = ActionableRemote()
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+
+        if not (remote and root) then
+            return 0
+        end
+
+        local sent = 0
+
+        for _, bond in ipairs(FindBonds()) do
+            local id = bond:GetAttribute("ServerEntityId")
+            local last = pending[id]
+            local distance = (bond:GetPivot().Position - root.Position).Magnitude
+
+            if distance <= range and (not last or os.clock() - last.Time > 3) then
+                pending[id] = {Time = os.clock(), Distance = distance}
+                remote:FireServer(id)
+                sent = sent + 1
+            end
+        end
+
+        if verbose then
+            Dawn.Log("Event", ("Bonds: %d found, sent %d pickups"):format(#FindBonds(), sent))
+        end
+
+        return sent
+    end
+
+    -- Server's answer: Actionable(ok, id). Log it with the distance we were at.
+    task.spawn(function()
+        local remote = ActionableRemote() or (function()
+            task.wait(5)
+            return ActionableRemote()
+        end)()
+
+        if remote then
+            local connection = remote.OnClientEvent:Connect(function(ok, id)
+                local info = pending[id]
+
+                if info then
+                    pending[id] = ok and nil or info
+                    Dawn.Log(ok and "Event" or "Error", ("Bond %s pickup %s at %.0f studs"):format(
+                        tostring(id), ok and "accepted" or "REFUSED", info.Distance))
+                end
+            end)
+
+            tab:Add(function()
+                connection:Disconnect()
+            end)
+        end
+    end)
+
+    ui.Toggle(collectSection, "Auto collect bonds", settings, "AutoBonds", 1, Save)
+    ui.Slider(collectSection, "Bond range (studs)", settings, "BondRange", 2,
+        {Min = 5, Max = 10000, TypeMax = 100000}, Save)
+    ui.Button(collectSection, "Collect all bonds now (test)", 3, function()
+        CollectBonds(settings.BondRange, true)
+    end)
+    ui.Label(collectSection, "The log says if each pickup was accepted or refused and how far away it was, "
+        .. "so we can find the game's real range.", 4, {Faded = true, Height = 34})
+
+    task.spawn(function()
+        while running do
+            if settings.AutoBonds then
+                pcall(CollectBonds, settings.BondRange, false)
+            end
+            task.wait(0.5)
+        end
+    end)
+
     -- Extras for Other > Tools (dumps + recordings)
 
     if Dawn.Tools then
