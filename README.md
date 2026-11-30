@@ -11,3 +11,6 @@ first one doesn't really matter imo, at least in the coding wise, because a huma
 and generally it turning out bad is BECAUSE the person doesn't put work into it. vibecoding is mostly used as just cashgrabs or things, especially on certain platforms like roblox, but in instances like this (i hope), i put work into it even though i don't code it myself, so it turns out actually good, because it's not just a "hey make <thing>" and that's it. it's developing a plan, making libraries, etc. I make my stuff mostly module as well, allowing multiple scripts to just call other functions ive already made. which has the effect of making things not completely break when trying to fix ONE THING. I put in work!
 im probably ranting but,
 TL;DR, vibecoding isn't ALWAYS bad. even if it *almost* always is
+
+
+also shoutout Claude, goat ai i swear
