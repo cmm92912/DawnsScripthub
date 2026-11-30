@@ -261,9 +261,85 @@ return function(Dawn, options)
     Section("REPLICATEDSTORAGE (depth 4)")
     Tree(ReplicatedStorage, 0, 4)
 
-    Section("YOUR PLAYERGUI (depth 4)")
-
     local playerGui = localPlayer:FindFirstChildOfClass("PlayerGui")
+
+    -- Text on screen: what menus show (challenges, quests, shop prices...).
+    Section("TEXT ON SCREEN (your PlayerGui, visible text first)")
+
+    if playerGui then
+        local TEXT_CLASSES = {TextLabel = true, TextButton = true, TextBox = true}
+        local shown, hidden = {}, {}
+        local guiPath = Safe(function() return playerGui:GetFullName() end, "PlayerGui")
+
+        -- Visible means it and every GUI above it is shown.
+        local function OnScreen(instance)
+            local current = instance
+
+            while current and current ~= playerGui do
+                if current:IsA("GuiObject") and not current.Visible then
+                    return false
+                end
+
+                if current:IsA("LayerCollector") and not current.Enabled then
+                    return false
+                end
+
+                current = current.Parent
+            end
+
+            return true
+        end
+
+        for _, instance in ipairs(Safe(function() return playerGui:GetDescendants() end, {})) do
+            Yield()
+
+            if TEXT_CLASSES[instance.ClassName] and not IsOurs(instance) then
+                local text = Safe(function() return instance.ContentText end, nil)
+                    or Safe(function() return instance.Text end, "")
+
+                text = tostring(text):gsub("%s+", " ")
+
+                if text ~= "" and text:match("%S") then
+                    local path = Safe(function() return instance:GetFullName() end, instance.Name)
+
+                    path = path:sub(#guiPath + 2)
+
+                    local line = "  " .. path .. "  \"" .. text:sub(1, 200) .. "\""
+
+                    if Safe(function() return OnScreen(instance) end, false) then
+                        table.insert(shown, line)
+                    else
+                        table.insert(hidden, line)
+                    end
+                end
+            end
+        end
+
+        Add("-- Visible (" .. #shown .. ")")
+
+        for index, line in ipairs(shown) do
+            if index > 1500 then
+                Add("  ... " .. (#shown - 1500) .. " more")
+                break
+            end
+
+            Add(line)
+        end
+
+        Add("")
+        Add("-- Hidden right now (" .. #hidden .. ")")
+
+        for index, line in ipairs(hidden) do
+            if index > 1000 then
+                Add("  ... " .. (#hidden - 1000) .. " more")
+                break
+            end
+
+            Add(line)
+        end
+    end
+
+    Section("YOUR PLAYERGUI (depth 4)")
 
     if playerGui then
         Tree(playerGui, 0, 4)
