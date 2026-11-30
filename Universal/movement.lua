@@ -1102,7 +1102,8 @@ return function(GUI, page, Options)
                 root.CFrame = CFrame.lookAt(root.Position, root.Position + facing)
                 humanoid.Jump = true
                 humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-                HoldMove(run, humanoid, root, facing, Unit(-facing), s.LaughHoldTime)
+                -- Backwards from where the player was facing (into the wall), not the camera.
+                HoldMove(run, humanoid, root, facing, Unit(-startFacing), s.LaughHoldTime)
             end
 
             if run.Cancelled then
