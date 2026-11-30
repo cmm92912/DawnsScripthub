@@ -883,8 +883,7 @@ return function(GUI, page, Options)
     })
 
     -- Clips ---------------------------------------------------------------------
-    -- Macros for the R6 emote wall glitches. Each press runs once, then the module
-    -- switches itself back off.
+    -- Macros for the R6 emote wall glitches. Each press (button or keybind) runs once.
     --   Dance clip: face the wall, press. Plays dance2; when the right foot lands,
     --               snaps 90 degrees left (like shift lock) and holds right.
     --   Laugh clip: back against the wall (facing away), press. Plays laugh; when
@@ -1029,10 +1028,6 @@ return function(GUI, page, Options)
                 if clipRun == run then
                     clipRun = nil
                 end
-
-                if modules.IsEnabled("Movement." .. id) then
-                    modules.SetEnabled("Movement." .. id, false)
-                end
             end
 
             if not humanoid or not root or humanoid.Health <= 0 then
@@ -1123,33 +1118,30 @@ return function(GUI, page, Options)
         end)
     end
 
-    Feature("DanceClip", {
-        Name = "Dance clip (/e dance2)",
-        Section = "Clips",
+    -- Buttons with keybinds (they run once, so no switch). Pressing again while
+    -- one is running cancels it.
+    local function PressClip(id, emote)
+        if clipRun then
+            clipRun.Cancelled = true
+            return
+        end
 
-        Start = function()
-            RunClip("DanceClip", "dance2")
-        end,
+        RunClip(id, emote)
+    end
 
-        Stop = function()
-            if clipRun and clipRun.Id == "DanceClip" then
-                clipRun.Cancelled = true
-            end
+    keybinds.Add("Movement.DanceClip", {
+        Text = "Dance clip (/e dance2)",
+        AllowModifierOnly = true,
+        OnPress = function()
+            PressClip("DanceClip", "dance2")
         end
     })
 
-    Feature("LaughClip", {
-        Name = "Laugh clip (/e laugh)",
-        Section = "Clips",
-
-        Start = function()
-            RunClip("LaughClip", "laugh")
-        end,
-
-        Stop = function()
-            if clipRun and clipRun.Id == "LaughClip" then
-                clipRun.Cancelled = true
-            end
+    keybinds.Add("Movement.LaughClip", {
+        Text = "Laugh clip (/e laugh)",
+        AllowModifierOnly = true,
+        OnPress = function()
+            PressClip("LaughClip", "laugh")
         end
     })
 
@@ -1222,6 +1214,42 @@ return function(GUI, page, Options)
         return ui.Slider(contents[section], text, s, key, NextOrder(section), range)
     end
 
+    -- A button plus its keybind on one row.
+    local function ClipRow(id, text, emote)
+        local row = Instance.new("Frame")
+
+        row.Name = "Clip_" .. id
+        row.BackgroundTransparency = 1
+        row.BorderSizePixel = 0
+        row.Size = UDim2.new(1, 0, 0, 32)
+        row.LayoutOrder = NextOrder("Clips")
+        row.Parent = contents.Clips
+
+        local button = GUI.CreateWidget("Button", row, {
+            Name = "Run",
+            Text = text,
+            Size = UDim2.new(1, -96, 1, 0)
+        })
+
+        button.OnClick:Connect(function()
+            PressClip(id, emote)
+        end)
+
+        rows[id] = {
+            Frame = row,
+            Button = button,
+            Keybind = keybinds.CreateSelector("Movement." .. id, row, {
+                Name = "Keybind",
+                Text = "",
+                BindingWidth = 90,
+                Position = UDim2.new(1, -90, 0, 0),
+                Size = UDim2.fromOffset(90, 32)
+            })
+        }
+
+        return rows[id]
+    end
+
     -- Speed
     Row("WalkSpeed")
     Slider("Speed", "Walk speed", "WalkSpeed", {Min = 0, Max = 200, TypeMax = 10000})
@@ -1280,10 +1308,10 @@ return function(GUI, page, Options)
     -- Clips
     ui.Label(contents.Clips, "R6 only. Dance: face the wall, press. Laugh: back against the wall, press. "
         .. "Tune the timing if you don't go through.", NextOrder("Clips"), {Faded = true, Height = 46})
-    Row("DanceClip")
+    ClipRow("DanceClip", "Dance clip (/e dance2)", "dance2")
     Slider("Clips", "Dance turn time (right foot lands)", "DanceTurnTime", {Min = 0.1, Max = 2, Step = 0.05})
     Slider("Clips", "Dance hold-right time", "DanceHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
-    Row("LaughClip")
+    ClipRow("LaughClip", "Laugh clip (/e laugh)", "laugh")
     Slider("Clips", "Laugh time (head all the way back)", "LaughTime", {Min = 0.1, Max = 3, Step = 0.05})
     Slider("Clips", "Laugh hold-back time", "LaughHoldTime", {Min = 0.1, Max = 2, Step = 0.05})
     ui.Toggle(contents.Clips, "Laugh: shift lock snap to camera", s, "LaughSnapCamera", NextOrder("Clips"))
