@@ -45,20 +45,38 @@ return function(Dawn, options)
         table.insert(lines, text)
     end
 
+    -- Returns fallback only if the call errors (false and nil come through as-is).
     local function Safe(callback, fallback)
         local ok, result = pcall(callback)
 
-        return ok and result or fallback
+        if ok then
+            return result
+        end
+
+        return fallback
+    end
+
+    -- Names that are never collapsed, however many there are (e.g. every computer).
+    local neverCollapse = {}
+
+    for _, name in ipairs(options.NeverCollapse or {}) do
+        neverCollapse[name] = true
     end
 
     local function Describe(instance)
         local text = instance.Name .. " [" .. instance.ClassName .. "]"
 
         if VALUE_CLASSES[instance.ClassName] then
-            text = text .. " = " .. tostring(Safe(function() return instance.Value end, "?"))
+            local value = Safe(function() return instance.Value end, "?")
+
+            if typeof(value) == "Instance" then
+                value = Safe(function() return value:GetFullName() end, value.Name)
+            end
+
+            text = text .. " = " .. tostring(value)
         end
 
-        local attributes = Safe(function() return instance:GetAttributes() end, {})
+        local attributes = Safe(function() return instance:GetAttributes() end, {}) or {}
         local parts = {}
 
         for key, value in pairs(attributes) do
@@ -113,14 +131,14 @@ return function(Dawn, options)
 
                 seen[key] = (seen[key] or 0) + 1
 
-                if seen[key] <= SAME_NAME_SHOWN then
+                if seen[key] <= SAME_NAME_SHOWN or neverCollapse[child.Name] then
                     Tree(child, depth + 1, maxDepth)
                 end
             end
         end
 
         for key, count in pairs(seen) do
-            if count > SAME_NAME_SHOWN then
+            if count > SAME_NAME_SHOWN and not neverCollapse[key:match("^(.-)|")] then
                 local name = key:match("^(.-)|")
                 local class = key:match("|(.*)$")
 

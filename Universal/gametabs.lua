@@ -145,6 +145,17 @@ return function(GUI, GuiData, layout, Options)
 
         nextOrder = math.max(nextOrder, order + 1)
 
+        -- Replacing a loaded game: its modules that were on come back on.
+        local reenable = {}
+
+        if previous and Options.Modules then
+            for _, moduleId in ipairs(Options.Modules.GetActiveIds()) do
+                if moduleId:sub(1, #id + 1) == id .. "." then
+                    table.insert(reenable, moduleId)
+                end
+            end
+        end
+
         if previous then
             api.Remove(id, true)
         end
@@ -194,6 +205,10 @@ return function(GUI, GuiData, layout, Options)
         end
 
         -- Adding a game doesn't switch to it unless the game asks (Select = true).
+        for _, moduleId in ipairs(reenable) do
+            Options.Modules.SetEnabled(moduleId, true)
+        end
+
         if addOptions.Select ~= false and definition.Select == true then
             layout:SelectSide(gameData.SideId)
         end
