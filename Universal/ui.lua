@@ -86,7 +86,7 @@ return function(GUI, style, config)
         Layout(content)
 
         local function Update()
-            header:SetText((sectionStates[key] and "▾  " or "▸  ") .. title)
+            header:SetText((sectionStates[key] and "-  " or "+  ") .. title)
             content.Visible = sectionStates[key] == true
         end
 

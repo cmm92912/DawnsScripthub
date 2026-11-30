@@ -683,7 +683,7 @@ return function(GUI, GuiData, page, Options)
     contentLayout.Parent = content
 
     local function UpdateHeader()
-        header:SetText((settings.Expanded and "▾  " or "▸  ") .. "ESP settings")
+        header:SetText((settings.Expanded and "-  " or "+  ") .. "ESP settings")
         content.Visible = settings.Expanded
     end
 

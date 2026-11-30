@@ -218,12 +218,17 @@ return function(GUI, GuiData, Style)
         root.Parent = content
 
         -- Frame stacks its children top to bottom (LayoutOrder). Put widgets here.
-        local frame = Instance.new("Frame")
+        -- It scrolls (and clips), so a small, resized menu never spills past the window.
+        local frame = Instance.new("ScrollingFrame")
 
         frame.Name = "Frame"
         frame.BackgroundTransparency = 1
         frame.BorderSizePixel = 0
         frame.Size = UDim2.fromScale(1, 1)
+        frame.CanvasSize = UDim2.new()
+        frame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        frame.ScrollBarThickness = 4
+        frame.ScrollBarImageColor3 = outline
         frame.Parent = root
 
         AddList(frame, 8)

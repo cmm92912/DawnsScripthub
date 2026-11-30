@@ -18,7 +18,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local MAX_EVENTS = 5000
-local MAX_ADD_REMOVE = 400
+local MAX_ADD_REMOVE = 3000
+-- Repeating things (gun fire, effects) are cut after this many per kind, so they
+-- don't use up the limit before the interesting stuff happens.
+local MAX_PER_KIND = 6
 
 local function Format(value, depth)
     depth = depth or 0
@@ -141,22 +144,47 @@ return function(Dawn, options)
     end
 
     -- ADDED / REMOVED
+    local kindCounts = {}
+    local hidden = {}
+
+    -- Groups an object with the top-level thing it belongs to under the root
+    -- (Workspace.Fire.Smoke counts as "Fire").
+    local function Kind(root, instance)
+        local top = instance
+
+        while top.Parent and top.Parent ~= root do
+            top = top.Parent
+        end
+
+        return top.Name .. " [" .. top.ClassName .. "]"
+    end
+
+    local function AddRemove(kind, root, instance)
+        addRemoveCount = addRemoveCount + 1
+
+        local key = kind .. " " .. Kind(root, instance)
+
+        kindCounts[key] = (kindCounts[key] or 0) + 1
+
+        -- A whole object (with its children) arriving at once is one "time".
+        if kindCounts[key] > MAX_PER_KIND * 8 then
+            hidden[key] = (hidden[key] or 0) + 1
+            return
+        end
+
+        if addRemoveCount <= MAX_ADD_REMOVE then
+            Add(kind, Name(instance) .. " [" .. instance.ClassName .. "]")
+        end
+    end
+
     for _, root in ipairs(options.AddRemoveRoots or {}) do
         if root then
             Connect(root.DescendantAdded, function(instance)
-                addRemoveCount = addRemoveCount + 1
-
-                if addRemoveCount <= MAX_ADD_REMOVE then
-                    Add("ADDED", Name(instance) .. " [" .. instance.ClassName .. "]")
-                end
+                pcall(AddRemove, "ADDED", root, instance)
             end)
 
             Connect(root.DescendantRemoving, function(instance)
-                addRemoveCount = addRemoveCount + 1
-
-                if addRemoveCount <= MAX_ADD_REMOVE then
-                    Add("REMOVED", Name(instance) .. " [" .. instance.ClassName .. "]")
-                end
+                pcall(AddRemove, "REMOVED", root, instance)
             end)
         end
     end
@@ -260,6 +288,23 @@ return function(Dawn, options)
 
     if #events >= MAX_EVENTS then
         table.insert(lines, "... stopped at " .. MAX_EVENTS .. " events")
+    end
+
+    local hiddenKeys = {}
+
+    for key in pairs(hidden) do
+        table.insert(hiddenKeys, key)
+    end
+
+    table.sort(hiddenKeys)
+
+    if #hiddenKeys > 0 then
+        table.insert(lines, "")
+        table.insert(lines, "Repeats left out (after the first few):")
+
+        for _, key in ipairs(hiddenKeys) do
+            table.insert(lines, "  " .. key .. "  x" .. hidden[key] .. " more")
+        end
     end
 
     local label = tostring(options.Label or "Recording"):gsub("[^%w%s%-_]", "")
