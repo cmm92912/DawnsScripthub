@@ -507,95 +507,77 @@ return function(tab)
         .. "the round), fuel, train distance and biome.", 2, {Faded = true, Height = 34})
 
     -- ESP --------------------------------------------------------------------------
+    -- Everything gets chams (Highlight), a dot and its name under the dot, all in its
+    -- color. Classes: Hostile (red), Neutral (grey, animals that don't attack),
+    -- Items (white), Train, Players. Each type (e.g. "Runner Zombie", "Coal") can have
+    -- its own color; otherwise it uses its class color.
+    -- Roblox only draws 31 chams at once, so by default only hostiles, the train and
+    -- players get them (closest first); items and neutrals get the dot + name only.
 
-    if type(settings.ESP) ~= "table" then settings.ESP = {} end
+    local CLASSES = {"Hostile", "Neutral", "Items", "Train", "Players"}
 
-    local esp = settings.ESP
+    local CLASS_DEFAULTS = {
+        Hostile = "FF3B3B",
+        Neutral = "A0A0A0",
+        Items = "FFFFFF",
+        Train = "FFA531",
+        Players = "4FC3FF"
+    }
 
-    if type(esp.MaxDistance) ~= "number" then esp.MaxDistance = 1500 end
-    if esp.Boxes == nil then esp.Boxes = false end
+    local CHAM_PRIORITY = {Train = 1, Players = 2, Hostile = 3, Neutral = 4, Items = 5}
+
+    -- Animals and other things that don't attack you.
+    local NEUTRAL_WORDS = {"horse", "unicorn", "cow", "deer", "chicken", "sheep", "goat", "pig",
+        "rabbit", "bunny", "mule", "donkey", "ox", "buffalo", "bison", "elk", "moose", "fox", "squirrel"}
+
+    if type(settings.Esp2) ~= "table" then settings.Esp2 = {} end
+
+    local esp = settings.Esp2
+
+    if type(esp.ClassColors) ~= "table" then esp.ClassColors = {} end
+    if type(esp.TypeColors) ~= "table" then esp.TypeColors = {} end
+    if type(esp.MaxDistance) ~= "number" then esp.MaxDistance = 2000 end
+    if type(esp.MaxChams) ~= "number" then esp.MaxChams = 31 end
     if esp.ShowDistance == nil then esp.ShowDistance = true end
 
-    for _, kind in ipairs(KINDS) do
-        if esp[kind] == nil then esp[kind] = kind ~= "Other" end
+    -- Which classes get chams (Roblox only draws 31): hostiles and players.
+    if type(esp.Chams) ~= "table" then
+        esp.Chams = {Hostile = true, Neutral = false, Items = false, Train = false, Players = true}
     end
 
-    local screen = nil
-    local marks = {}
-
-    local function Holder()
-        if not screen or not screen.Parent then
-            screen = Instance.new("ScreenGui")
-            screen.Name = "DawnsDeadRails"
-            screen.ResetOnSpawn = false
-            screen.Parent = Dawn.GuiData.Screen:GetInstance().Parent
-        end
-
-        return screen
+    for class, hex in pairs(CLASS_DEFAULTS) do
+        if type(esp.ClassColors[class]) ~= "string" then esp.ClassColors[class] = hex end
     end
 
-    local function Unmark(model)
-        local mark = marks[model]
+    local function Hex(hex, fallback)
+        local ok, color = pcall(Color3.fromHex, hex)
 
-        if mark then
-            marks[model] = nil
-            pcall(function() mark.Label:Destroy() end)
-            pcall(function() if mark.Box then mark.Box:Destroy() end end)
-        end
+        return ok and color or Color3.fromHex(fallback or "FFFFFF")
     end
 
-    local function ClearGroup(group)
-        for model, mark in pairs(marks) do
-            if mark.Group == group then
-                Unmark(model)
+    local function ColorFor(class, typeName)
+        local custom = esp.TypeColors[class .. "/" .. typeName]
+
+        return Hex(custom or esp.ClassColors[class], CLASS_DEFAULTS[class])
+    end
+
+    local function IsNeutralName(name)
+        name = name:lower()
+
+        for _, word in ipairs(NEUTRAL_WORDS) do
+            if name:find(word, 1, true) then
+                return true
             end
         end
+
+        return false
     end
 
-    local function Mark(model, group, text, color)
-        local mark = marks[model]
-
-        if not mark then
-            local label = Instance.new("BillboardGui")
-            label.Name = "DR_" .. group
-            label.Adornee = model
-            label.AlwaysOnTop = true
-            label.Size = UDim2.fromOffset(160, 32)
-            label.StudsOffset = Vector3.new(0, 2.5, 0)
-            label.Parent = Holder()
-
-            local textLabel = Instance.new("TextLabel")
-            textLabel.BackgroundTransparency = 1
-            textLabel.Size = UDim2.fromScale(1, 1)
-            textLabel.TextSize = 14
-            textLabel.Font = Enum.Font.GothamBold
-            textLabel.TextStrokeTransparency = 0.3
-            textLabel.Parent = label
-
-            mark = {Label = label, Text = textLabel, Group = group}
-            marks[model] = mark
-        end
-
-        if esp.Boxes and not mark.Box then
-            local box = Instance.new("SelectionBox")
-            box.Adornee = model
-            box.LineThickness = 0.05
-            box.SurfaceTransparency = 0.85
-            box.Parent = Holder()
-            mark.Box = box
-        elseif not esp.Boxes and mark.Box then
-            mark.Box:Destroy()
-            mark.Box = nil
-        end
-
-        mark.Text.Text = text
-        mark.Text.TextColor3 = color
-
-        if mark.Box then
-            mark.Box.Color3 = color
-            mark.Box.SurfaceColor3 = color
-        end
+    local function TypeName(model)
+        return Pretty(tostring(model:GetAttribute("EntityName") or model.Name))
     end
+
+    -- Finding things -------------------------------------------------------------------
 
     local function Distance(model)
         local character = LocalPlayer.Character
@@ -609,149 +591,426 @@ return function(tab)
         return (root.Position - pivot).Magnitude
     end
 
-    local function Label(name, distance)
-        if esp.ShowDistance and distance then
-            return ("%s  %dm"):format(name, math.floor(distance + 0.5))
-        end
+    local ENTITY_FOLDERS = {"RuntimeEnemies", "NightEnemies", "RuntimeEntities"}
+    local ITEM_FOLDERS = {"RuntimeItems", "ObjectModels"}
 
-        return name
-    end
+    local enabled = {}
 
-    local function Scan(group, folders, describe)
+    -- Returns {Model, Class, Type} for everything ESP should show right now.
+    local function Collect()
+        local found = {}
         local seen = {}
 
-        for _, folderName in ipairs(folders) do
+        local function Add(model, class, typeName)
+            if not seen[model] and enabled[class] then
+                seen[model] = true
+                table.insert(found, {Model = model, Class = class, Type = typeName})
+            end
+        end
+
+        local playerCharacters = {}
+
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player.Character then
+                playerCharacters[player.Character] = player
+            end
+        end
+
+        local function AddEntity(model)
+            if not model:IsA("Model") or playerCharacters[model] then
+                return
+            end
+
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+
+            if humanoid and humanoid.Health <= 0 then
+                return
+            end
+
+            local typeName = TypeName(model)
+            local class = IsNeutralName(typeName) and "Neutral" or "Hostile"
+
+            Add(model, class, typeName)
+        end
+
+        for _, folderName in ipairs(ENTITY_FOLDERS) do
+            local folder = Workspace:FindFirstChild(folderName)
+
+            for _, model in ipairs(folder and folder:GetChildren() or {}) do
+                AddEntity(model)
+            end
+        end
+
+        -- Loose creatures (animals etc.) sitting straight in Workspace.
+        for _, child in ipairs(Workspace:GetChildren()) do
+            if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") and not playerCharacters[child] then
+                AddEntity(child)
+            end
+        end
+
+        for _, folderName in ipairs(ITEM_FOLDERS) do
             local folder = Workspace:FindFirstChild(folderName)
 
             for _, model in ipairs(folder and folder:GetChildren() or {}) do
                 if model:IsA("Model") or model:IsA("BasePart") then
-                    local distance = Distance(model)
-
-                    -- No distance (no character yet): still show it, without the number.
-                    if not distance or distance <= esp.MaxDistance then
-                        local text, color = describe(model, distance)
-
-                        if text then
-                            Mark(model, group, text, color)
-                            seen[model] = true
-                        end
-                    end
+                    Add(model, "Items", Pretty(model.Name))
                 end
             end
         end
 
-        for model, mark in pairs(marks) do
-            if mark.Group == group and (not seen[model] or not model.Parent) then
-                Unmark(model)
+        local train = FindTrain()
+
+        if train then
+            Add(train, "Train", "Train")
+        end
+
+        for character, player in pairs(playerCharacters) do
+            if player ~= LocalPlayer then
+                Add(character, "Players", player.DisplayName)
             end
+        end
+
+        return found
+    end
+
+    -- Drawing --------------------------------------------------------------------------
+
+    local espScreen = nil
+    local espMarks = {}
+    local onTypeSeen = nil
+
+    local function EspHolder()
+        if not espScreen or not espScreen.Parent then
+            espScreen = Instance.new("ScreenGui")
+            espScreen.Name = "DawnsDeadRails"
+            espScreen.ResetOnSpawn = false
+            espScreen.Parent = Dawn.GuiData.Screen:GetInstance().Parent
+        end
+
+        return espScreen
+    end
+
+    local function RemoveMark(model)
+        local mark = espMarks[model]
+
+        if mark then
+            espMarks[model] = nil
+            pcall(function() mark.Billboard:Destroy() end)
+            pcall(function() if mark.Cham then mark.Cham:Destroy() end end)
         end
     end
 
-    local on = {}
+    local function ClearEsp()
+        for model in pairs(espMarks) do
+            RemoveMark(model)
+        end
+    end
 
-    local function Loop(group, folders, describe)
-        task.spawn(function()
-            while on[group] and running do
-                local ok, err = pcall(Scan, group, folders, describe)
+    local function NewMark(model)
+        local billboard = Instance.new("BillboardGui")
+        billboard.Name = "DR_Mark"
+        billboard.Adornee = model
+        billboard.AlwaysOnTop = true
+        billboard.Size = UDim2.fromOffset(180, 40)
+        billboard.Parent = EspHolder()
 
-                if not ok then
-                    Dawn.Log("Warning", "Dead Rails ESP: " .. tostring(err))
-                    task.wait(5)
-                end
+        local dot = Instance.new("Frame")
+        dot.Name = "Dot"
+        dot.AnchorPoint = Vector2.new(0.5, 0)
+        dot.Position = UDim2.fromScale(0.5, 0)
+        dot.Size = UDim2.fromOffset(8, 8)
+        dot.BorderSizePixel = 0
+        dot.Parent = billboard
 
-                task.wait(0.4)
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(1, 0)
+        corner.Parent = dot
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Thickness = 1
+        stroke.Transparency = 0.3
+        stroke.Parent = dot
+
+        local name = Instance.new("TextLabel")
+        name.Name = "Name"
+        name.BackgroundTransparency = 1
+        name.Position = UDim2.fromOffset(0, 10)
+        name.Size = UDim2.new(1, 0, 0, 16)
+        name.Font = Enum.Font.GothamBold
+        name.TextSize = 13
+        name.TextStrokeTransparency = 0.3
+        name.Parent = billboard
+
+        return {Billboard = billboard, Dot = dot, Name = name}
+    end
+
+    local function SetCham(mark, model, color, want)
+        if want and not mark.Cham then
+            local cham = Instance.new("Highlight")
+            cham.Name = "DR_Cham"
+            cham.Adornee = model
+            cham.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            cham.FillTransparency = 0.55
+            cham.OutlineTransparency = 0
+            cham.Parent = EspHolder()
+            mark.Cham = cham
+        elseif not want and mark.Cham then
+            mark.Cham:Destroy()
+            mark.Cham = nil
+        end
+
+        if mark.Cham then
+            mark.Cham.FillColor = color
+            mark.Cham.OutlineColor = color
+        end
+    end
+
+    local knownTypes = {}
+
+    local function EspStep()
+        local found = Collect()
+        local current = {}
+        local list = {}
+
+        for _, entry in ipairs(found) do
+            entry.Distance = Distance(entry.Model)
+
+            if not entry.Distance or entry.Distance <= esp.MaxDistance or entry.Class == "Train" then
+                table.insert(list, entry)
+                current[entry.Model] = true
             end
 
-            ClearGroup(group)
+            local key = entry.Class .. "/" .. entry.Type
+
+            if not knownTypes[key] then
+                knownTypes[key] = true
+
+                if onTypeSeen then
+                    pcall(onTypeSeen, entry.Class, entry.Type)
+                end
+            end
+        end
+
+        -- Closest (by class priority first) get chams.
+        table.sort(list, function(a, b)
+            local pa, pb = CHAM_PRIORITY[a.Class], CHAM_PRIORITY[b.Class]
+
+            if pa ~= pb then
+                return pa < pb
+            end
+
+            return (a.Distance or 0) < (b.Distance or 0)
         end)
-    end
 
-    local ITEM_FOLDERS = {"RuntimeItems", "ObjectModels"}
-    local ENEMY_FOLDERS = {"RuntimeEnemies", "NightEnemies"}
+        local chamCount = 0
+        local chamLimit = math.min(esp.MaxChams, 31)
 
-    local function DescribeItem(model, distance)
-        local kind = KindOf(model.Name)
+        for _, entry in ipairs(list) do
+            local mark = espMarks[entry.Model] or NewMark(entry.Model)
 
-        if not esp[kind] then
-            return nil
+            espMarks[entry.Model] = mark
+
+            local color = ColorFor(entry.Class, entry.Type)
+            local text = entry.Type
+
+            if esp.ShowDistance and entry.Distance then
+                text = ("%s  %dm"):format(text, math.floor(entry.Distance + 0.5))
+            end
+
+            mark.Dot.BackgroundColor3 = color
+            mark.Name.TextColor3 = color
+            mark.Name.Text = text
+
+            local wantCham = esp.Chams[entry.Class] == true and chamCount < chamLimit
+
+            if wantCham then
+                chamCount = chamCount + 1
+            end
+
+            SetCham(mark, entry.Model, color, wantCham)
         end
 
-        return Label(Pretty(model.Name), distance), KIND_COLORS[kind]
+        for model in pairs(espMarks) do
+            if not current[model] or not model.Parent then
+                RemoveMark(model)
+            end
+        end
     end
 
-    local function DescribeEnemy(model, distance)
-        local humanoid = model:FindFirstChildOfClass("Humanoid")
+    local espRunning = false
 
-        if humanoid and humanoid.Health <= 0 then
-            return nil
+    local function UpdateEspLoop()
+        local any = false
+
+        for _, class in ipairs(CLASSES) do
+            any = any or enabled[class] == true
         end
 
-        local name = model:GetAttribute("EntityName") or model.Name
-        local text = Label(Pretty(tostring(name)), distance)
+        if any and not espRunning then
+            espRunning = true
 
-        if humanoid then
-            text = text .. ("  %d hp"):format(math.floor(humanoid.Health + 0.5))
+            task.spawn(function()
+                while espRunning and running do
+                    local ok, err = pcall(EspStep)
+
+                    if not ok then
+                        Dawn.Log("Warning", "Dead Rails ESP: " .. tostring(err))
+                        task.wait(5)
+                    end
+
+                    task.wait(0.3)
+                end
+
+                ClearEsp()
+            end)
+        elseif not any then
+            espRunning = false
+            ClearEsp()
         end
-
-        return text, Color3.fromRGB(255, 70, 70)
     end
 
-    local function AddEspModule(id, name, group, folders, describe)
+    for _, class in ipairs(CLASSES) do
         tab:AddModule({
-            Id = id,
-            Name = name,
+            Id = "ESP." .. class,
+            Name = "ESP: " .. class,
 
             OnEnable = function()
-                on[group] = true
-                Loop(group, folders, describe)
+                enabled[class] = true
+                UpdateEspLoop()
             end,
 
             OnDisable = function()
-                on[group] = false
-                ClearGroup(group)
+                enabled[class] = false
+
+                for model, mark in pairs(espMarks) do
+                    if mark and model then
+                        RemoveMark(model)
+                    end
+                end
+
+                UpdateEspLoop()
             end
         })
     end
 
-    AddEspModule("ESP.Items", "ESP: Items", "Items", ITEM_FOLDERS, DescribeItem)
-    AddEspModule("ESP.Enemies", "ESP: Enemies", "Enemies", ENEMY_FOLDERS, DescribeEnemy)
-
     tab:Add(function()
-        on.Items = false
-        on.Enemies = false
+        espRunning = false
+        table.clear(enabled)
+        ClearEsp()
 
-        for model in pairs(marks) do
-            Unmark(model)
-        end
-
-        if screen then
-            screen:Destroy()
-            screen = nil
+        if espScreen then
+            espScreen:Destroy()
+            espScreen = nil
         end
     end)
 
+    -- ESP page ---------------------------------------------------------------------------
+
+    local GUI = tab.GUI
     local espPage = tab:AddTop("ESP", "ESP")
     local espList = ui.ScrollPage(espPage, "DeadRailsESP")
-    local espSection = ui.Section(espList, "ESP", 1, "DeadRails.ESP", true)
-    local order = 0
 
-    local function Next()
-        order = order + 1
-        return order
+    local CLASS_TEXT = {
+        Hostile = "Hostile entities (zombies, outlaws, gunners...)",
+        Neutral = "Neutral entities (horses, unicorns...)",
+        Items = "Items",
+        Train = "Train",
+        Players = "Players"
+    }
+
+    local typeSections = {}
+    local typeOrders = {}
+
+    for index, class in ipairs(CLASSES) do
+        local section = ui.Section(espList, class, index, "DeadRails.ESP." .. class, index <= 3)
+
+        tab:CreateModuleRow("ESP." .. class, section, {Text = CLASS_TEXT[class], LayoutOrder = 1})
+
+        local picker = GUI.CreateWidget("ColorPicker", section, {
+            Name = class .. "Color",
+            Text = "Class color (everything below uses it unless changed)",
+            Value = Hex(esp.ClassColors[class], CLASS_DEFAULTS[class]),
+            Size = UDim2.new(1, 0, 0, 34),
+            LayoutOrder = 2
+        })
+
+        picker.OnChanged:Connect(function(color)
+            esp.ClassColors[class] = color:ToHex()
+            Save()
+        end)
+
+        ui.Toggle(section, "Chams", esp.Chams, class, 3, Save)
+
+        if class ~= "Train" and class ~= "Players" then
+            ui.Label(section, "Types show up here once they've been seen:", 4, {Faded = true})
+        end
+
+        typeSections[class] = section
+        typeOrders[class] = 10
     end
 
-    tab:CreateModuleRow("ESP.Items", espSection, {Text = "Items", LayoutOrder = Next()})
+    -- A color row per type, added the first time that type is seen.
+    onTypeSeen = function(class, typeName)
+        if class == "Train" or class == "Players" then
+            return
+        end
 
-    for _, kind in ipairs(KINDS) do
-        ui.Toggle(espSection, "   " .. kind, esp, kind, Next(), Save)
+        local section = typeSections[class]
+        local key = class .. "/" .. typeName
+
+        typeOrders[class] = typeOrders[class] + 1
+
+        local row = Instance.new("Frame")
+        row.Name = "Type_" .. typeName
+        row.BackgroundTransparency = 1
+        row.Size = UDim2.new(1, 0, 0, 34)
+        row.LayoutOrder = typeOrders[class]
+        row.Parent = section
+
+        local picker = GUI.CreateWidget("ColorPicker", row, {
+            Name = "Color",
+            Text = typeName,
+            Value = ColorFor(class, typeName),
+            Size = UDim2.new(1, -96, 1, 0)
+        })
+
+        local reset = GUI.CreateWidget("Button", row, {
+            Name = "UseClass",
+            Text = "Class color",
+            Position = UDim2.new(1, -90, 0, 2),
+            Size = UDim2.fromOffset(90, 30),
+            TextSize = 12
+        })
+
+        picker.OnChanged:Connect(function(color)
+            esp.TypeColors[key] = color:ToHex()
+            Save()
+        end)
+
+        reset.OnClick:Connect(function()
+            esp.TypeColors[key] = nil
+            picker:SetValue(ColorFor(class, typeName), true)
+            Save()
+        end)
     end
 
-    tab:CreateModuleRow("ESP.Enemies", espSection, {Text = "Enemies", LayoutOrder = Next()})
-    ui.Slider(espSection, "Max distance", esp, "MaxDistance", Next(), {Min = 50, Max = 5000, TypeMax = 100000}, Save)
-    ui.Toggle(espSection, "Show distance", esp, "ShowDistance", Next(), Save)
-    ui.Toggle(espSection, "Boxes", esp, "Boxes", Next(), Save)
-    ui.Label(espSection, "Gold = valuables, orange = weapons, grey = ammo, green = healing, "
-        .. "brown = fuel, blue = other, red = enemies.", Next(), {Faded = true, Height = 34})
+    -- Types with a saved custom color show up right away.
+    for key in pairs(esp.TypeColors) do
+        local class, typeName = key:match("^(%a+)/(.+)$")
+
+        if class and typeSections[class] and not knownTypes[key] then
+            knownTypes[key] = true
+            pcall(onTypeSeen, class, typeName)
+        end
+    end
+
+    local settingsSection = ui.Section(espList, "Settings", 10, "DeadRails.ESP.Settings", false)
+
+    ui.Slider(settingsSection, "Max distance", esp, "MaxDistance", 1, {Min = 50, Max = 5000, TypeMax = 100000}, Save)
+    ui.Slider(settingsSection, "Max chams (Roblox draws 31 at most)", esp, "MaxChams", 2, {Min = 0, Max = 31}, Save)
+    ui.Toggle(settingsSection, "Show distance", esp, "ShowDistance", 3, Save)
+    ui.Label(settingsSection, "Defaults: items white, hostiles red, neutrals grey. Chams are on for hostiles "
+        .. "and players (closest first).", 4, {Faded = true, Height = 34})
 
     -- Extras for Other > Tools (dumps + recordings)
 
