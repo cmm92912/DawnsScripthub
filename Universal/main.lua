@@ -1,5 +1,11 @@
 -- Dawn's Scriptbase
 -- Universal/main.lua
+--
+-- Running this again, yourself or from a game script, updates Universal in place:
+-- the running copy is removed, the newest files are downloaded, and the game
+-- tabs, keybinds, open tabs and window position/size come back.
+--
+-- Game scripts add their tab with Dawn.AddGame. See Games/Flee The Facility/main.lua.
 
 local BASE = "https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/"
 
@@ -10,18 +16,20 @@ local CACHE_BUST = true
 -- Must not be a modifier key (Shift/Ctrl/Alt): the keybind widget rejects those.
 local DEFAULT_TOGGLE_KEY = Enum.KeyCode.Insert
 
--- Run the game detector as soon as the GUI loads (it also runs from its button).
+-- Run the game detector (Other > Main) when the GUI loads. It only fills in the
+-- detector; a game's tab is added when you press "Run script".
 local AUTO_DETECT = true
 
--- Games that have a script. Keys are a PlaceId or a GameId (universe id).
--- Script is the repo path that gets loaded when "Run script" is pressed.
--- Example: [1234567890] = {Script = "Games/BlackHoleCore/main.lua"},
-local SupportedGames = {}
+-- Where the running copy is kept, so the next run can find and replace it.
+local GLOBAL_NAME = "DawnsUniversal"
+local STATE_FORMAT = 1
+
+local Env = (type(getgenv) == "function" and getgenv()) or shared
 
 -- Loading
 
-local function Fetch(path)
-    local url = BASE .. path
+local function Download(path)
+    local url = BASE .. (path:gsub(" ", "%%20"))
 
     if CACHE_BUST then
         url = url .. "?cb=" .. os.time()
@@ -37,12 +45,26 @@ local function Fetch(path)
 
     assert(chunk, "Failed to compile " .. path .. ": " .. tostring(compileError))
 
-    local ran, result = pcall(chunk)
+    return chunk
+end
+
+-- Loads a module file and returns what it returns.
+local function Fetch(path)
+    local ran, result = pcall(Download(path))
 
     assert(ran, "Failed to run " .. path .. ": " .. tostring(result))
 
     -- An empty or missing file compiles fine and returns nothing; catch it here.
     assert(result ~= nil, path .. " returned nothing (missing file, empty file, or no return)")
+
+    return result
+end
+
+-- Runs a script file with arguments (game scripts get Dawn this way).
+local function RunScript(path, ...)
+    local ran, result = pcall(Download(path), ...)
+
+    assert(ran, "Failed to run " .. path .. ": " .. tostring(result))
 
     return result
 end
@@ -102,6 +124,142 @@ assert(type(Initialize) == "function", "init.lua did not return Initialize")
 
 local GUI = Initialize(Dependencies)
 
+-- Universal files (all downloaded before anything on screen changes, so a
+-- broken file leaves the running copy alone)
+
+local DrawGUI = Fetch("Universal/guidraw.lua")
+local CreateCloseButton = Fetch("Universal/closefunction.lua")
+local ApplyWindowBehavior = FetchFirst({
+    "Universal/windowstuff.lua",
+    "Universal/window stuff.lua"
+})
+local CreateRestoreFunction = Fetch("Universal/restorefunction.lua")
+local CreateRestore = Fetch("Universal/restore.lua")
+local CreateLayout = Fetch("Universal/layout.lua")
+local BuildOtherTab = Fetch("Universal/othertab.lua")
+local BuildNativeTab = Fetch("Universal/nativetab.lua")
+local CreateKeybinds = Fetch("Universal/keybinds.lua")
+local CreateGameTabs = Fetch("Universal/gametabs.lua")
+local GameList = Fetch("Universal/gamelist.lua")
+local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
+
+-- Replace the running copy
+
+-- Copies from before this update didn't register themselves; find them by name.
+local function RemoveOldScreens()
+    local player = game:GetService("Players").LocalPlayer
+    local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+
+    if not playerGui then
+        return
+    end
+
+    for _, child in ipairs(playerGui:GetChildren()) do
+        if child:IsA("ScreenGui")
+            and (child.Name == "DawnsUniversal" or child.Name == "DawnsRestore") then
+
+            child:Destroy()
+        end
+    end
+end
+
+local Saved = nil
+local Dawn = nil
+local previous = Env[GLOBAL_NAME]
+
+if type(previous) == "table" then
+    if type(previous.Export) == "function" then
+        local ok, state = pcall(previous.Export)
+
+        if ok and type(state) == "table" and state.Format == STATE_FORMAT then
+            Saved = state
+        elseif not ok then
+            warn("[Scriptbase] Couldn't read the running copy's state: " .. tostring(state))
+        end
+    end
+
+    if type(previous.Destroy) == "function" then
+        local ok, err = pcall(previous.Destroy)
+
+        if not ok then
+            warn("[Scriptbase] Couldn't remove the running copy: " .. tostring(err))
+        end
+    end
+
+    -- Reuse the same table, so scripts that kept a reference to Dawn keep working.
+    Dawn = previous
+    table.clear(Dawn)
+end
+
+RemoveOldScreens()
+
+Dawn = Dawn or {}
+Env[GLOBAL_NAME] = Dawn
+
+-- Widget tracking
+-- Every widget this copy creates is remembered, so an update can destroy them
+-- all (some widgets hold input connections that outlive their frames otherwise).
+-- While a game tab builds, its widgets also go to that game's cleanup.
+
+local trackedWidgets = setmetatable({}, {__mode = "k"})
+local collectors = {}
+
+local function Track(component)
+    if type(component) == "table" and type(component.Destroy) == "function" then
+        trackedWidgets[component] = true
+
+        local collector = collectors[#collectors]
+
+        if collector then
+            collector:Add(component)
+        end
+    end
+
+    return component
+end
+
+local Tracker = {
+    Begin = function(cleanup)
+        table.insert(collectors, cleanup)
+    end,
+
+    End = function()
+        table.remove(collectors)
+    end,
+
+    DestroyAll = function()
+        local list = {}
+
+        for component in pairs(trackedWidgets) do
+            table.insert(list, component)
+        end
+
+        for _, component in ipairs(list) do
+            pcall(function()
+                component:Destroy()
+            end)
+        end
+    end
+}
+
+do
+    local constructors = {"CreateWidget", "CreateToggle", "CreateCollapsibleSection", "Notify", "Alert", "Confirm"}
+
+    for _, name in ipairs(WidgetFiles) do
+        table.insert(constructors, "Create" .. name)
+    end
+
+    for _, name in ipairs(constructors) do
+        local original = GUI[name]
+
+        if type(original) == "function" then
+            GUI[name] = function(...)
+                return Track(original(...))
+            end
+        end
+    end
+end
+
 -- Theme
 -- Base colors come from guidraw.lua; the rest are derived from them.
 -- Change these and everything follows.
@@ -142,21 +300,54 @@ local Style = {
     StrokeTransparency = 0.35
 }
 
+-- Removing this copy
+-- Defined before anything is built, so even a copy that failed halfway through
+-- cleans up when its screen goes away.
+
+local GuiData, Games, Keybinds, keybindManager
+local destroyed = false
+
+local function DestroyCopy()
+    if destroyed then
+        return
+    end
+
+    destroyed = true
+
+    if Games then
+        pcall(Games.Destroy)
+    end
+
+    if Keybinds then
+        pcall(Keybinds.Destroy)
+    end
+
+    if keybindManager then
+        pcall(function()
+            keybindManager:Destroy()
+        end)
+    end
+
+    Tracker.DestroyAll()
+
+    pcall(GUI.DestroyAll)
+
+    if GuiData then
+        pcall(function()
+            GuiData.Screen:Destroy()
+        end)
+    end
+
+    if Env[GLOBAL_NAME] == Dawn then
+        Env[GLOBAL_NAME] = nil
+    end
+end
+
 -- Universal GUI
 
-local DrawGUI = Fetch("Universal/guidraw.lua")
-local CreateCloseButton = Fetch("Universal/closefunction.lua")
-local ApplyWindowBehavior = FetchFirst({
-    "Universal/windowstuff.lua",
-    "Universal/window%20stuff.lua"
-})
-local CreateRestoreFunction = Fetch("Universal/restorefunction.lua")
-local CreateRestore = Fetch("Universal/restore.lua")
-local CreateLayout = Fetch("Universal/layout.lua")
-local BuildOtherTab = Fetch("Universal/othertab.lua")
-local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
+GuiData = DrawGUI(GUI)
 
-local GuiData = DrawGUI(GUI)
+GuiData.Screen:GetInstance().Destroying:Connect(DestroyCopy)
 
 GuiData.CloseButton = CreateCloseButton(GUI, GuiData)
 GuiData.Window = ApplyWindowBehavior(GUI, GuiData)
@@ -165,15 +356,22 @@ local RestoreFunction = CreateRestoreFunction(GUI, GuiData)
 
 GuiData.Restore = CreateRestore(GUI, GuiData, RestoreFunction)
 
+if Saved and Saved.Window then
+    pcall(function()
+        GuiData.Panel.Position = Saved.Window.Position
+        GuiData.Panel.Size = Saved.Window.Size
+    end)
+end
+
 -- Tabs
 
 local layout = CreateLayout(GUI, GuiData, Style)
 
 GuiData.Layout = layout
 
-layout:AddSide("Universal", "Universal")
-layout:AddSide("Game", "Current game")
-layout:AddSide("Other", "Other")
+-- Game tabs go between these two (orders 100 and up).
+layout:AddSide("Universal", "Universal", 0)
+layout:AddSide("Other", "Other", 1000)
 
 local function Placeholder(page, text)
     local label = Instance.new("TextLabel")
@@ -193,44 +391,32 @@ end
 
 -- Universal
 
-local universalMain = layout:AddTop("Universal", "Main", "Main")
+Placeholder(layout:AddTop("Universal", "Main", "Main"), "Universal tools will go here.")
 
 for _, name in ipairs({"ESP", "Movement", "Misc"}) do
     Placeholder(layout:AddTop("Universal", name, name), name .. " tools will go here.")
 end
 
--- Current game
-
-local gameMain = layout:AddTop("Game", "Main", "Main")
-
-Placeholder(gameMain, "Run the game detector (Other > Main) to see if this game has a script.")
+local keybindsPage = layout:AddTop("Universal", "Keybinds", "Keybinds")
 
 -- Other
 
 local otherMain = layout:AddTop("Other", "Main", "Main")
+local nativePage = layout:AddTop("Other", "DawnNative", "Dawn native")
 
-Placeholder(layout:AddTop("Other", "DawnNative", "Dawn native"), "Dawn's own scripts will go here.")
 Placeholder(layout:AddTop("Other", "Others", "Others"), "Other scripts will go here.")
 
-BuildOtherTab(GUI, GuiData, layout, otherMain, {
-    Style = Style,
-    Games = SupportedGames,
-    AutoDetect = AUTO_DETECT,
+-- Keybinds (Universal > Keybinds)
 
-    RunScript = function(entry)
-        local run = Fetch(entry.Script)
+keybindManager = KeybindManager.new()
 
-        run(GUI, GuiData, layout)
-    end
+GuiData.Keybinds = keybindManager
+
+Keybinds = CreateKeybinds(GUI, GuiData, keybindsPage, {
+    Manager = keybindManager,
+    Saved = Saved and Saved.Keybinds,
+    Style = Style
 })
-
--- Toggle menu keybind (Universal > Main)
-
-local TOGGLE_NAME = "ToggleMenu"
-
-local keybinds = KeybindManager.new()
-
-GuiData.Keybinds = keybinds
 
 local function ToggleMenu()
     if GuiData.Screen:IsVisible() then
@@ -240,71 +426,214 @@ local function ToggleMenu()
     end
 end
 
--- The selector stores Control; the manager calls it Ctrl.
-local function ToModifiers(binding)
-    return {
-        Ctrl = binding.Control,
-        Shift = binding.Shift,
-        Alt = binding.Alt
-    }
-end
-
-local toggleSelector = GUI.CreateWidget("KeybindSelector", universalMain.Frame, {
-    Name = "ToggleKeybind",
-    Text = "Toggle menu keybind",
-
-    -- Leaves room for the close button in the panel's top-right corner.
-    Size = UDim2.new(1, -40, 0, 36),
-    LayoutOrder = 1,
-
-    Value = {Key = DEFAULT_TOGGLE_KEY},
-
-    AllowMouse = false,
-    AllowGamepad = false
-})
-
-GuiData.ToggleKeybind = toggleSelector
-
-local initial = toggleSelector:GetBinding() or {Key = DEFAULT_TOGGLE_KEY}
-
-keybinds:Register(TOGGLE_NAME, {
-    Key = initial.Key,
-    Modifiers = ToModifiers(initial),
+GuiData.ToggleKeybind = Keybinds.Add("ToggleMenu", {
+    Text = "Toggle menu",
+    Default = DEFAULT_TOGGLE_KEY,
     OnPress = ToggleMenu
 })
 
-toggleSelector.OnChanged:Connect(function(binding)
-    if binding then
-        keybinds:SetKey(TOGGLE_NAME, binding.Key, ToModifiers(binding))
-        keybinds:SetEnabled(TOGGLE_NAME, true)
-    else
-        keybinds:SetEnabled(TOGGLE_NAME, false)
+-- Game list helpers
+
+local function ListHas(list, value)
+    if type(list) ~= "table" then
+        return false
     end
-end)
 
--- Don't fire the toggle while a new key is being captured. The re-enable is
--- delayed so the key that finishes the capture can't also toggle the menu.
-toggleSelector.OnCaptureStarted:Connect(function()
-    keybinds:SetManagerEnabled(false)
-end)
-
-local function ResumeKeybinds()
-    task.delay(0.2, function()
-        keybinds:SetManagerEnabled(true)
-    end)
+    return table.find(list, value) ~= nil
 end
 
-toggleSelector.OnCaptureEnded:Connect(ResumeKeybinds)
-toggleSelector.OnCaptureCancelled:Connect(ResumeKeybinds)
+local function FindGame(placeId, gameId)
+    for _, entry in ipairs(GameList) do
+        if ListHas(entry.PlaceIds, placeId) or ListHas(entry.GameIds, gameId) then
+            return entry
+        end
+    end
 
--- Start on Universal
+    return nil
+end
 
-layout:SelectSide("Universal")
+local function FindEntry(id)
+    for _, entry in ipairs(GameList) do
+        if entry.Id == id then
+            return entry
+        end
+    end
 
--- Cleanup
+    return nil
+end
 
-GuiData.Screen:GetInstance().Destroying:Connect(function()
-    keybinds:Destroy()
-end)
+local function IsCurrentGame(entry)
+    return ListHas(entry.PlaceIds, game.PlaceId) or ListHas(entry.GameIds, game.GameId)
+end
 
-return GuiData
+-- Game tabs
+
+local changeListeners = {}
+
+Games = CreateGameTabs(GUI, GuiData, layout, {
+    Dawn = Dawn,
+    Style = Style,
+    Keybinds = Keybinds,
+    Tracker = Tracker,
+
+    OnChanged = function()
+        for _, listener in ipairs(changeListeners) do
+            local ok, err = pcall(listener)
+
+            if not ok then
+                warn("[Scriptbase] " .. tostring(err))
+            end
+        end
+    end
+})
+
+local function IsLoaded(entry)
+    return Games.Has(entry.Id)
+end
+
+-- Loads a game script from gamelist.lua (an entry or its Id). The script gets
+-- Dawn and its entry as `...`, so it doesn't need to load Universal again.
+local function LoadGame(entry)
+    if type(entry) == "string" then
+        entry = FindEntry(entry)
+    end
+
+    assert(type(entry) == "table" and type(entry.Script) == "string", "Unknown game")
+
+    return RunScript(entry.Script, Dawn, entry)
+end
+
+-- Other > Dawn native and Other > Main
+
+local Native = BuildNativeTab(GUI, GuiData, nativePage, {
+    Style = Style,
+    Games = GameList,
+    IsLoaded = IsLoaded,
+    IsCurrentGame = IsCurrentGame,
+    Load = LoadGame
+})
+
+local Detector = BuildOtherTab(GUI, GuiData, layout, otherMain, {
+    Style = Style,
+    AutoDetect = AUTO_DETECT,
+    FindGame = FindGame,
+    IsLoaded = IsLoaded,
+    RunScript = LoadGame
+})
+
+table.insert(changeListeners, Native.Refresh)
+table.insert(changeListeners, Detector.Refresh)
+
+-- Everything the next run needs to rebuild this copy.
+local function Export()
+    local state = {
+        Format = STATE_FORMAT,
+        Games = Games.Export(),
+        Keybinds = Keybinds.Export(),
+        Side = layout:GetCurrentSide(),
+        Tops = {}
+    }
+
+    for _, sideId in ipairs(layout:GetSideIds()) do
+        state.Tops[sideId] = layout:GetSelectedTop(sideId)
+    end
+
+    pcall(function()
+        state.Window = {
+            Position = GuiData.Panel.Position,
+            Size = GuiData.Panel.Size
+        }
+    end)
+
+    return state
+end
+
+-- Dawn API (what this file returns, and what game scripts get)
+
+Dawn.GUI = GUI
+Dawn.GuiData = GuiData
+Dawn.Layout = layout
+Dawn.Style = Style
+Dawn.GameList = GameList
+Dawn.KeybindManager = keybindManager
+
+Dawn.Fetch = Fetch
+Dawn.RunScript = RunScript
+Dawn.Export = Export
+Dawn.Destroy = DestroyCopy
+
+-- Dawn.AddGame({Id = "MyGame", Name = "My Game", Build = function(tab) ... end})
+-- Adds a side tab for a game, or rebuilds it if that Id is already loaded.
+function Dawn.AddGame(definition)
+    return Games.Add(definition)
+end
+
+function Dawn.RemoveGame(id)
+    return Games.Remove(id)
+end
+
+function Dawn.HasGame(id)
+    return Games.Has(id)
+end
+
+function Dawn.GetGames()
+    return Games.GetIds()
+end
+
+Dawn.LoadGame = LoadGame
+Dawn.FindGame = FindGame
+
+-- Universal-wide keybinds (games should use tab:AddKeybind instead).
+function Dawn.AddKeybind(name, options)
+    return Keybinds.Add(name, options)
+end
+
+function Dawn.RemoveKeybind(name)
+    return Keybinds.Remove(name)
+end
+
+function Dawn.Show()
+    GuiData.Screen:Show()
+end
+
+function Dawn.Hide()
+    GuiData.Screen:Hide()
+end
+
+Dawn.Toggle = ToggleMenu
+
+function Dawn.IsDestroyed()
+    return destroyed
+end
+
+-- Bring back what the previous copy had
+
+if Saved then
+    for _, savedGame in ipairs(Saved.Games or {}) do
+        local ok, err = pcall(Games.Add, savedGame.Definition, {
+            Order = savedGame.Order,
+            Data = savedGame.Data,
+            Select = false
+        })
+
+        if not ok then
+            warn("[Scriptbase] Couldn't bring back a game tab: " .. tostring(err))
+        end
+    end
+
+    for sideId, topId in pairs(Saved.Tops or {}) do
+        if layout:HasTop(sideId, topId) then
+            layout:SelectTop(sideId, topId)
+        end
+    end
+end
+
+if Saved and Saved.Side and layout:HasSide(Saved.Side) then
+    layout:SelectSide(Saved.Side)
+else
+    layout:SelectSide("Universal")
+end
+
+print("[Scriptbase] Universal " .. (Saved and "updated" or "loaded"))
+
+return Dawn

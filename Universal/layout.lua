@@ -326,12 +326,27 @@ return function(GUI, GuiData, Style)
     local sides = {}
     local sideOrder = {}
     local currentSide = nil
+    local created = 0
+
+    -- Side tabs are sorted by Order (lower = higher up), then by when they were added.
+    local function SortSides()
+        table.sort(sideOrder, function(a, b)
+            local first, second = sides[a], sides[b]
+
+            if first.Order ~= second.Order then
+                return first.Order < second.Order
+            end
+
+            return first.Created < second.Created
+        end)
+    end
 
     local function Refresh()
-        for _, sideId in ipairs(sideOrder) do
+        for index, sideId in ipairs(sideOrder) do
             local side = sides[sideId]
             local active = sideId == currentSide
 
+            side.Tab.Y = SIDE_TOP + (index - 1) * (SIDE_HEIGHT + SIDE_GAP)
             side.Tab.Selected = active
             ApplySide(side.Tab)
 
@@ -350,24 +365,29 @@ return function(GUI, GuiData, Style)
 
     local layout = {}
 
-    function layout:AddSide(id, text)
+    -- order is optional: lower numbers sit higher. Tabs with the same order keep
+    -- the order they were added in.
+    function layout:AddSide(id, text, order)
         assert(not sides[id], "Duplicate side tab: " .. tostring(id))
 
         local tab = NewTab("Side", text)
 
-        tab.Y = SIDE_TOP + #sideOrder * (SIDE_HEIGHT + SIDE_GAP)
+        created = created + 1
 
         local side = {
             Id = id,
             Tab = tab,
             Tops = {},
             TopOrder = {},
-            SelectedTop = nil
+            SelectedTop = nil,
+            Order = order or 500,
+            Created = created
         }
 
         sides[id] = side
 
         table.insert(sideOrder, id)
+        SortSides()
 
         tab.OnClick = function()
             layout:SelectSide(id)
@@ -445,6 +465,61 @@ return function(GUI, GuiData, Style)
 
     function layout:GetCurrentSide()
         return currentSide
+    end
+
+    -- Removes a side tab with all of its top tabs and pages.
+    function layout:RemoveSide(id)
+        local side = sides[id]
+
+        if not side then
+            return false
+        end
+
+        for _, topId in ipairs(side.TopOrder) do
+            local top = side.Tops[topId]
+
+            top.Tab.Wrapper:Destroy()
+            top.Page.Root:Destroy()
+        end
+
+        side.Tab.Wrapper:Destroy()
+
+        sides[id] = nil
+
+        local index = table.find(sideOrder, id)
+
+        if index then
+            table.remove(sideOrder, index)
+        end
+
+        if currentSide == id then
+            currentSide = sideOrder[1]
+        end
+
+        Refresh()
+
+        return true
+    end
+
+    function layout:HasSide(id)
+        return sides[id] ~= nil
+    end
+
+    function layout:HasTop(sideId, id)
+        local side = sides[sideId]
+
+        return side ~= nil and side.Tops[id] ~= nil
+    end
+
+    function layout:GetSelectedTop(sideId)
+        local side = sides[sideId]
+
+        return side and side.SelectedTop or nil
+    end
+
+    -- Side tab ids from top to bottom.
+    function layout:GetSideIds()
+        return table.clone(sideOrder)
     end
 
     return layout

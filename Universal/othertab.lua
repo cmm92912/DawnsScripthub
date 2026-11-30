@@ -1,6 +1,7 @@
 -- Dawn's Scriptbase
 -- Universal/othertab.lua
--- "Other" > Main: the game detector.
+-- "Other" > Main: the game detector. It shows the game you're in, and if Dawn
+-- has a script for it, "Run script" loads it and adds its tab.
 
 local MarketplaceService = game:GetService("MarketplaceService")
 
@@ -11,7 +12,6 @@ return function(GUI, GuiData, layout, page, Options)
     Options = Options or {}
 
     local style = Options.Style
-    local games = Options.Games or {}
     local root = page.Root
 
     local white = Color3.new(1, 1, 1)
@@ -120,6 +120,18 @@ return function(GUI, GuiData, layout, page, Options)
     -- Detection
 
     local detected = nil
+    local running = false
+
+    local function Refresh()
+        if runButton:IsDestroyed() then
+            return
+        end
+
+        local loaded = detected and Options.IsLoaded and Options.IsLoaded(detected)
+
+        runButton:SetText(loaded and "Reload script" or "Run script")
+        runButton:SetEnabled(detected ~= nil and not running)
+    end
 
     local function Detect()
         status.Text = "Detecting..."
@@ -135,7 +147,12 @@ return function(GUI, GuiData, layout, page, Options)
             or Options.FallbackName
             or "Unknown game"
 
-        local entry = games[placeId] or games[gameId]
+        local entry = Options.FindGame and Options.FindGame(placeId, gameId) or nil
+
+        -- The GUI may have been updated (and this page removed) while waiting.
+        if runButton:IsDestroyed() then
+            return
+        end
 
         detected = entry
 
@@ -148,30 +165,46 @@ return function(GUI, GuiData, layout, page, Options)
             icon.Visible = false
         end
 
-        layout:SetSideText("Game", name)
-
         if entry then
-            status.Text = "Supported game detected. A script is available."
+            status.Text = "Supported game detected. Press Run script to add its tab."
         else
             status.Text = "Detected " .. name .. ". No script is available for it yet."
         end
 
-        runButton:SetEnabled(entry ~= nil)
+        Refresh()
     end
 
-    detectButton.OnClick:Connect(function()
-        task.spawn(Detect)
-    end)
+    detectButton.OnClick:Connect(Detect)
 
     runButton.OnClick:Connect(function()
-        if detected and Options.RunScript then
-            local success, err = pcall(Options.RunScript, detected)
-
-            if not success then
-                status.Text = "Script failed: " .. tostring(err)
-                warn("[Scriptbase] " .. tostring(err))
-            end
+        if not detected or running or not Options.RunScript then
+            return
         end
+
+        local entry = detected
+        local gameName = tostring(entry.Name or entry.Id)
+
+        running = true
+        status.Text = "Loading " .. gameName .. "..."
+        Refresh()
+
+        local success, err = pcall(Options.RunScript, entry)
+
+        running = false
+
+        -- Running a script can update Universal, which replaces this page.
+        if runButton:IsDestroyed() then
+            return
+        end
+
+        if success then
+            status.Text = "Loaded " .. gameName .. ". Its tab is on the right."
+        else
+            status.Text = "Script failed: " .. tostring(err)
+            warn("[Scriptbase] " .. tostring(err))
+        end
+
+        Refresh()
     end)
 
     if Options.AutoDetect then
@@ -179,6 +212,7 @@ return function(GUI, GuiData, layout, page, Options)
     end
 
     return {
-        Detect = Detect
+        Detect = Detect,
+        Refresh = Refresh
     }
 end

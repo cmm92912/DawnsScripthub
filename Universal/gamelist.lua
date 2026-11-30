@@ -1,0 +1,27 @@
+-- Dawn's Scriptbase
+-- Universal/gamelist.lua
+-- Dawn's own game scripts. They're listed in Other > Dawn native, and the game
+-- detector uses PlaceIds / GameIds to find the one for the game you're in.
+--
+--   Id        must match the Id the game's script passes to Dawn.AddGame
+--   Name      shown in the list
+--   Script    repo path of the game's main.lua (spaces in the path are fine)
+--   PlaceIds  place ids that count as this game
+--   GameIds   universe ids that count as this game (optional)
+
+return {
+    {
+        Id = "FleeTheFacility",
+        Name = "Flee The Facility",
+        Script = "Games/Flee The Facility/main.lua",
+        PlaceIds = {893973440}
+    },
+
+    -- Add Black Hole Core once its main.lua has code in it:
+    -- {
+    --     Id = "BlackHoleCore",
+    --     Name = "Black Hole Core",
+    --     Script = "Games/Black Hole Core/main.lua",
+    --     PlaceIds = {}
+    -- },
+}
