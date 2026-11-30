@@ -25,6 +25,14 @@ return {
         GameIds = {9655781693}
     },
 
+    {
+        Id = "DeadRails",
+        Name = "Dead Rails",
+        Script = "Games/Dead Rails/main.lua",
+        PlaceIds = {116495829188952},
+        GameIds = {7018190066} -- lobby and rounds
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
