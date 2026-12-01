@@ -165,7 +165,7 @@ return function(tab)
     local depositSection = ui.Section(list, "Deposit", 1, "SweepTheMoon.Deposit", true)
     local depositing = false
 
-    ui.Button(depositSection, "Deposit & come back", 1, function()
+    local function DepositAndReturn()
         if depositing then
             return
         end
@@ -220,7 +220,9 @@ return function(tab)
             Dawn.Log("Event", ("Deposit: %.1f kg -> %.1f kg in %.1fs"):format(before, after, os.clock() - started))
             depositing = false
         end)
-    end)
+    end
+
+    ui.Button(depositSection, "Deposit & come back", 1, DepositAndReturn)
 
     ui.Label(depositSection, "Teleports into the nearest intake, waits for your canister to empty, "
         .. "and puts you back where you were.", 2, {Faded = true, Height = 34})
@@ -324,6 +326,35 @@ return function(tab)
     end)
     ui.Slider(auraSection, "Ring radius (studs, max 18)", settings, "AuraRadius", 2, {Min = 2, Max = 18}, Save)
     ui.Slider(auraSection, "Spins per second", settings, "AuraSpin", 3, {Min = 0.2, Max = 5, Step = 0.1}, Save)
+    if settings.AutoDeposit == nil then settings.AutoDeposit = false end
+
+    ui.Toggle(auraSection, "Auto deposit when full (then come back)", settings, "AutoDeposit", 5, Save)
+
+    local auraRunning = true
+
+    tab:Add(function()
+        auraRunning = false
+    end)
+
+    task.spawn(function()
+        local lastTry = 0
+
+        while auraRunning do
+            if settings.AutoDeposit and not depositing and os.clock() - lastTry > 2 then
+                local kg = LocalPlayer:GetAttribute("CanisterKg") or 0
+                local maxKg = LocalPlayer:GetAttribute("CanisterMaxKg") or math.huge
+                local full = LocalPlayer:GetAttribute("TankFull") == true or (maxKg > 0 and kg >= maxKg - 0.05)
+
+                if full and LocalPlayer:GetAttribute("CanisterInfinite") ~= true then
+                    lastTry = os.clock()
+                    DepositAndReturn()
+                end
+            end
+
+            task.wait(0.25)
+        end
+    end)
+
     ui.Label(auraSection, "Uses the game's own brush, so it fills your canister normally and stops when full. "
         .. "Stand still to spiral in and clean around your feet.", 4, {Faded = true, Height = 48})
 
