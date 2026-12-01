@@ -33,6 +33,14 @@ return {
         GameIds = {7018190066} -- lobby and rounds
     },
 
+    {
+        Id = "SweepTheMoon",
+        Name = "Sweep the Moon",
+        Script = "Games/Sweep the Moon/main.lua",
+        PlaceIds = {109576450376407, 104013333584382},
+        GameIds = {10772543706} -- lobby and moons
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
