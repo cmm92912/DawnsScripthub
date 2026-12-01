@@ -705,6 +705,35 @@ function ColorPicker.Create(renderer, parent, options)
     local baseReset = component.Reset
     local baseDestroy = component.Destroy
 
+    -- The popup hangs below the picker, so it has to draw over whatever comes after
+    -- it. Raising only this picker isn't enough when it sits inside a container (like
+    -- the ESP team list): the container's later siblings would still cover it. So raise
+    -- every container up to the scrolling page / ScreenGui too, and put them back on close.
+    local raisedAncestors = {}
+
+    local function raiseAncestors()
+        local node = instance.Parent
+
+        while node and node:IsA("GuiObject") and not node:IsA("ScrollingFrame") do
+            if raisedAncestors[node] == nil then
+                raisedAncestors[node] = node.ZIndex
+                node.ZIndex = node.ZIndex + 100
+            end
+
+            node = node.Parent
+        end
+    end
+
+    local function restoreAncestors()
+        for node, zIndex in pairs(raisedAncestors) do
+            if node.Parent then
+                node.ZIndex = zIndex
+            end
+        end
+
+        table.clear(raisedAncestors)
+    end
+
     function component:Open(instant)
         if opened
             or not self:IsEnabled()
@@ -715,6 +744,7 @@ function ColorPicker.Create(renderer, parent, options)
 
         opened = true
         instance.ZIndex = baseZIndex + 100
+        raiseAncestors()
         popup.Visible = true
 
         animatePopup(popupHeight, instant)
@@ -741,6 +771,7 @@ function ColorPicker.Create(renderer, parent, options)
             if not opened and not self:IsDestroyed() then
                 popup.Visible = false
                 instance.ZIndex = baseZIndex
+                restoreAncestors()
             end
         end)
 
