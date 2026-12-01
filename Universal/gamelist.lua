@@ -41,6 +41,14 @@ return {
         GameIds = {10772543706} -- lobby and moons
     },
 
+    {
+        Id = "GutsAndBlackpowder",
+        Name = "Guts & Blackpowder",
+        Script = "Games/Guts and Blackpowder/main.lua",
+        PlaceIds = {12334109280},
+        GameIds = {4342047058}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
