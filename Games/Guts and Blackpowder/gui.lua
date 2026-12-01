@@ -365,6 +365,7 @@ return function(tab)
 
     local auraRunning = true
     local auraHits = 0
+    local auraNote = nil
 
     tab:Add(function()
         auraRunning = false
@@ -380,6 +381,11 @@ return function(tab)
                     local root = MyRoot()
 
                     if not (tool and root) then
+                        if os.clock() - (auraNote or 0) > 5 then
+                            auraNote = os.clock()
+                            Dawn.Log("Warning", "Melee aura: no melee weapon in hand (looking for a held Tool with a "
+                                .. "RemoteEvent and no ShotsLoaded)")
+                        end
                         return
                     end
 
@@ -416,6 +422,12 @@ return function(tab)
                             direction.X, direction.Y, direction.Z, "Down")
 
                         auraHits = auraHits + 1
+                    end
+
+                    if os.clock() - (auraNote or 0) > 5 then
+                        auraNote = os.clock()
+                        Dawn.Log("Event", ("Melee aura: swung %s, %d zombie(s) in reach, %d hits sent so far"):format(
+                            tool.Name, #targets, auraHits))
                     end
 
                     waitFor = math.max(0.35, settings.AuraInterval) - 0.33
