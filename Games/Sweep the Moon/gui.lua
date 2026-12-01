@@ -34,6 +34,47 @@ local SWEEP_MODULES = {
     {"PlayerScripts", "Dust"},
 }
 
+-- The game's Dust system (PlayerScripts.ClientSystems.Dust) takes an aim source
+-- (where the brush head is) and an auto-hold check (whether to sweep). In "look" mode
+-- the head can sit anywhere within ~20 studs of you (AimRules.LOOK_MAX), so the aura
+-- just feeds it a point that spirals out and then circles around you.
+local function DustSystems()
+    local found = {}
+
+    if type(getgc) == "function" then
+        pcall(function()
+            for _, value in ipairs(getgc(true)) do
+                if type(value) == "table" and rawget(value, "setAimSource") and rawget(value, "setAutoHold")
+                    and rawget(value, "remoteHead") then
+                    table.insert(found, value)
+                end
+            end
+        end)
+    end
+
+    if #found == 0 then
+        local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
+        local systems = scripts and scripts:FindFirstChild("ClientSystems")
+        local module = systems and systems:FindFirstChild("Dust")
+        local ok, dust = pcall(require, module)
+
+        if ok and type(dust) == "table" and dust.setAimSource then
+            table.insert(found, dust)
+        end
+    end
+
+    return found
+end
+
+local function GameModule(name)
+    local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
+    local systems = scripts and scripts:FindFirstChild("ClientSystems")
+    local module = systems and systems:FindFirstChild(name)
+    local ok, value = pcall(require, module)
+
+    return ok and type(value) == "table" and value or nil
+end
+
 local function Root()
     local character = LocalPlayer.Character
     return character and character:FindFirstChild("HumanoidRootPart")
@@ -184,9 +225,121 @@ return function(tab)
     ui.Label(depositSection, "Teleports into the nearest intake, waits for your canister to empty, "
         .. "and puts you back where you were.", 2, {Faded = true, Height = 34})
 
+    -- Cleaning aura -------------------------------------------------------------------
+
+    local settings = Dawn.GameConfig.Section("SweepTheMoon")
+    local function Save() Dawn.GameConfig.Save() end
+
+    if settings.Aura == nil then settings.Aura = false end
+    if settings.AuraRadius == nil then settings.AuraRadius = 15 end
+    if settings.AuraSpin == nil then settings.AuraSpin = 1.5 end
+
+    local auraSection = ui.Section(list, "Cleaning aura", 2, "SweepTheMoon.Aura", true)
+    local aura = {Angle = 0, Radius = 1, Hooked = {}, StillSince = os.clock(), LastPos = nil}
+
+    -- The game calls this with your HumanoidRootPart, the frame time and whether
+    -- you're sweeping.
+    local function AuraAim(root, dt)
+        if typeof(root) == "Instance" and root:IsA("Model") then
+            root = root:FindFirstChild("HumanoidRootPart")
+        end
+
+        if not root then
+            return {mode = "fixed", ok = true}
+        end
+
+        dt = math.clamp(tonumber(dt) or 1 / 60, 0, 0.1)
+
+        local maxRadius = math.clamp(settings.AuraRadius, 2, 18)
+        local position = root.Position
+
+        -- Standing still for a second: spiral back in and sweep outward again, so the
+        -- ground right around you gets cleaned too. Walking: stay on the outer ring.
+        if aura.LastPos and (position - aura.LastPos).Magnitude > 0.05 then
+            aura.StillSince = os.clock()
+        end
+        aura.LastPos = position
+
+        if os.clock() - aura.StillSince > 1 and aura.Radius >= maxRadius then
+            aura.Radius = 1
+            aura.StillSince = os.clock()
+        end
+
+        -- Grow about one brush width per turn until the ring is at max reach.
+        local spin = math.max(0.2, settings.AuraSpin) * math.pi * 2
+        aura.Angle = (aura.Angle + spin * dt) % (math.pi * 2)
+        aura.Radius = math.min(maxRadius, aura.Radius + dt * spin / (math.pi * 2) * 1.2)
+
+        local dirX, dirZ = math.sin(aura.Angle), math.cos(aura.Angle)
+        local x = position.X + dirX * aura.Radius
+        local z = position.Z + dirZ * aura.Radius
+
+        return {
+            mode = "look",
+            ok = true,
+            x = x,
+            y = position.Y - 3,
+            z = z,
+            -- Brush faces outward, so its width lies along the circle's path.
+            yaw = math.atan2(-dirX, -dirZ)
+        }
+    end
+
+    local function AuraHolding()
+        return true
+    end
+
+    local function SetAura(on)
+        if on then
+            aura.Hooked = DustSystems()
+            aura.Radius = 1
+
+            for _, dust in ipairs(aura.Hooked) do
+                pcall(dust.setAimSource, AuraAim)
+                pcall(dust.setAutoHold, AuraHolding)
+            end
+
+            Dawn.Log("Event", ("Cleaning aura on (%d dust system%s hooked)"):format(#aura.Hooked,
+                #aura.Hooked == 1 and "" or "s"))
+
+            if #aura.Hooked == 0 then
+                Dawn.Log("Error", "Cleaning aura: couldn't find the game's Dust system (are you on a moon?)")
+            end
+        else
+            local aim = GameModule("Aim")
+            local auto = GameModule("AutoSweep")
+
+            for _, dust in ipairs(aura.Hooked) do
+                pcall(dust.setAimSource, aim and aim.source or nil)
+                pcall(dust.setAutoHold, auto and auto.holding or nil)
+            end
+
+            aura.Hooked = {}
+        end
+    end
+
+    ui.Toggle(auraSection, "Cleaning aura (sweeps a circle around you)", settings, "Aura", 1, function()
+        Save()
+        SetAura(settings.Aura)
+    end)
+    ui.Slider(auraSection, "Ring radius (studs, max 18)", settings, "AuraRadius", 2, {Min = 2, Max = 18}, Save)
+    ui.Slider(auraSection, "Spins per second", settings, "AuraSpin", 3, {Min = 0.2, Max = 5, Step = 0.1}, Save)
+    ui.Label(auraSection, "Uses the game's own brush, so it fills your canister normally and stops when full. "
+        .. "Stand still to spiral in and clean around your feet.", 4, {Faded = true, Height = 48})
+
+    if settings.Aura then
+        task.defer(SetAura, true)
+    end
+
+    tab:Add(function()
+        if #aura.Hooked > 0 then
+            SetAura(false)
+        end
+    end)
+
     -- Sweep research ------------------------------------------------------------------
 
-    local dataSection = ui.Section(list, "Data", 2, "SweepTheMoon.Data", false)
+    local dataSection = ui.Section(list, "Data", 3, "SweepTheMoon.Data", false)
 
     ui.Button(dataSection, "Dump sweep code (for the cleaning aura)", 1, function()
         task.spawn(function()
