@@ -304,12 +304,147 @@ return function(tab)
         .. "never mix. Roblox caps outlines at 31, so only the 20 closest zombies get one (grabbing ones first).",
         8, {Faded = true, Height = 48})
 
+    -- Melee kill aura -----------------------------------------------------------------
+    -- The sabre tells the server what it hit:
+    --   RemoteEvent:FireServer("PrepareSwing")
+    --   RemoteEvent:FireServer("Swing", "Down", "Down")
+    --   RemoteEvent:FireServer("HitZombieZM", agent, hitX, hitY, hitZ, false,
+    --       swingX, swingY, swingZ, limb, dirX, dirY, dirZ, "Down")
+    -- The aura does the same swing on its own and reports the zombies in reach.
+
+    if settings.Aura == nil then settings.Aura = false end
+    if settings.AuraRange == nil then settings.AuraRange = 8 end
+    if settings.AuraTargets == nil then settings.AuraTargets = 3 end
+    if settings.AuraInterval == nil then settings.AuraInterval = 0.9 end
+    if settings.AuraLimb == nil then settings.AuraLimb = "Torso" end
+
+    local auraSection = ui.Section(list, "Melee kill aura", 2, "Guts.Aura", true)
+
+    local function MeleeTool()
+        local character = LocalPlayer.Character
+        if not character then
+            return nil
+        end
+        for _, tool in ipairs(character:GetChildren()) do
+            if tool:IsA("Tool") and tool:FindFirstChild("RemoteEvent") and not tool:FindFirstChild("ShotsLoaded") then
+                return tool
+            end
+        end
+        return nil
+    end
+
+    local function AuraTargets(root)
+        local list = {}
+        local folder = Workspace:FindFirstChild("Zombies")
+
+        for _, agent in ipairs(folder and folder:GetChildren() or {}) do
+            local part = agent:FindFirstChild("HumanoidRootPart")
+            local humanoid = agent:FindFirstChild("Zombie") or agent:FindFirstChildOfClass("Humanoid")
+
+            if part and (not humanoid or humanoid.Health > 0) then
+                local distance = (part.Position - root.Position).Magnitude
+
+                if distance <= settings.AuraRange then
+                    table.insert(list, {
+                        Agent = agent, Part = part, Dist = distance,
+                        Grab = agent:GetAttribute("Grabbing") == true
+                    })
+                end
+            end
+        end
+
+        table.sort(list, function(a, b)
+            if a.Grab ~= b.Grab then
+                return a.Grab
+            end
+            return a.Dist < b.Dist
+        end)
+
+        return list
+    end
+
+    local auraRunning = true
+    local auraHits = 0
+
+    tab:Add(function()
+        auraRunning = false
+    end)
+
+    task.spawn(function()
+        while auraRunning do
+            local waitFor = 0.15
+
+            if settings.Aura then
+                local ok, err = pcall(function()
+                    local tool = MeleeTool()
+                    local root = MyRoot()
+
+                    if not (tool and root) then
+                        return
+                    end
+
+                    local targets = AuraTargets(root)
+
+                    if #targets == 0 then
+                        return
+                    end
+
+                    local remote = tool.RemoteEvent
+
+                    remote:FireServer("PrepareSwing")
+                    task.wait(0.3)
+                    remote:FireServer("Swing", "Down", "Down")
+                    task.wait(0.03)
+
+                    root = MyRoot()
+                    if not root then
+                        return
+                    end
+
+                    -- Re-check after the wind-up: zombies move.
+                    targets = AuraTargets(root)
+
+                    for index = 1, math.min(#targets, settings.AuraTargets) do
+                        local target = targets[index]
+                        local hit = target.Part.Position
+                        local direction = hit - root.Position
+                        direction = direction.Magnitude > 0.01 and direction.Unit or root.CFrame.LookVector
+                        local swing = direction * 20 + Vector3.new(0, -2.5, 0)
+
+                        remote:FireServer("HitZombieZM", target.Agent, hit.X, hit.Y, hit.Z, false,
+                            swing.X, swing.Y, swing.Z, settings.AuraLimb,
+                            direction.X, direction.Y, direction.Z, "Down")
+
+                        auraHits = auraHits + 1
+                    end
+
+                    waitFor = math.max(0.35, settings.AuraInterval) - 0.33
+                end)
+
+                if not ok then
+                    Dawn.Log("Error", "Melee aura: " .. tostring(err))
+                    waitFor = 1
+                end
+            end
+
+            task.wait(waitFor)
+        end
+    end)
+
+    ui.Toggle(auraSection, "Melee kill aura (hold your sabre / melee weapon)", settings, "Aura", 1, Save)
+    ui.Slider(auraSection, "Reach (studs)", settings, "AuraRange", 2, {Min = 3, Max = 20, Step = 0.5}, Save)
+    ui.Slider(auraSection, "Zombies hit per swing", settings, "AuraTargets", 3, {Min = 1, Max = 6}, Save)
+    ui.Slider(auraSection, "Seconds per swing", settings, "AuraInterval", 4, {Min = 0.35, Max = 2, Step = 0.05}, Save)
+    ui.Label(auraSection, "Swings by itself when a zombie is in reach and reports hits on the closest ones "
+        .. "(grabbing zombies first). Your swing was ~0.9s and hit up to 3 limbs, so those are the defaults; "
+        .. "push reach/speed up slowly.", 5, {Faded = true, Height = 62})
+
     -- Reload tests ---------------------------------------------------------------------
     -- Logging only. Each test logs every ShotsLoaded change (with the time since the
     -- test began) and every kill/gib credited to you, so we can see what the server
     -- actually allows.
 
-    local testSection = ui.Section(list, "Reload tests", 2, "Guts.ReloadTests", true)
+    local testSection = ui.Section(list, "Reload tests", 3, "Guts.ReloadTests", true)
     local testStart = 0
     local testConns = {}
     local testing = false
