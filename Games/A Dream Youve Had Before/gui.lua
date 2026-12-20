@@ -40,7 +40,7 @@ return function(tab)
         NotePanel = false, PanelCount = 12, PanelRange = 80, ShowImages = true,
         NoteEsp = false, NoteRange = 60,
         EntityEsp = true, ItemEsp = false,
-        SpotEsp = false, SpotRange = 25
+        SpotEsp = false, SpotRange = 30, SpotSize = "M", SpotMax = 120
     })
 
     local page = tab:AddTop("Main", "Main")
@@ -400,22 +400,70 @@ return function(tab)
     end
 
     -- Note placement spots ---------------------------------------------------------------
-    -- Rough check until the game's own ValidPositions code is read: cast rays out from you
-    -- at chest height, and mark wall hits that are flat and not within 2.5 studs of a note.
+    -- Uses the game's own check: ReplicatedStorage.Shared.ValidPositions.IsValid(part, floor).
+    -- A copy of the note template (Assets.Notes.M / L) is moved over every wall face of your
+    -- floor on the game's 0.5-stud grid, and each spot the game would accept gets a green
+    -- box the size of the note.
 
     local spotDots = {}
     local lastSpots = 0
+    local probe -- {Model, Part, Size}
+    local isValid
+
     local function ClearSpots()
         for _, d in ipairs(spotDots) do d:Destroy() end
         table.clear(spotDots)
     end
 
-    local function NearNote(pos)
-        for model in pairs(notes) do
-            local p = model.Parent and PartOf(model)
-            if p and (p.Position - pos).Magnitude < 2.5 then return true end
+    local function GetIsValid()
+        if isValid then return isValid end
+        local ok, fn = pcall(function()
+            return require(ReplicatedStorage.Shared.ValidPositions.IsValid)
+        end)
+        if ok and type(fn) == "function" then isValid = fn end
+        return isValid
+    end
+
+    local function GetProbe()
+        local size = settings.SpotSize or "M"
+        if probe and probe.Size == size and probe.Model.Parent then return probe end
+        if probe then probe.Model:Destroy() end
+        probe = nil
+        local assets = ReplicatedStorage:FindFirstChild("Assets")
+        local template = assets and assets:FindFirstChild("Notes") and assets.Notes:FindFirstChild(size)
+        if not template then return nil end
+        local model = template:Clone()
+        for _, d in ipairs(model:GetDescendants()) do
+            if d:IsA("BasePart") then
+                d.Anchored = true
+                d.CanCollide, d.CanQuery, d.CanTouch = false, false, false
+                d.Transparency = 1
+            elseif d:IsA("GuiBase") or d:IsA("Decal") then
+                d:Destroy()
+            end
         end
-        return false
+        model.Name = "DawnsDreamProbe"
+        model.Parent = Workspace.CurrentCamera
+        local part = model:FindFirstChild("Padding")
+        if not part then model:Destroy() return nil end
+        probe = {Model = model, Part = part, Size = size}
+        return probe
+    end
+    tab:Add(function() if probe then probe.Model:Destroy() end end)
+
+    local function MyFloor()
+        local v = LocalPlayer:FindFirstChild("CurrentFloor")
+        return v and v.Value
+    end
+
+    local function Place(part, cf)
+        -- Move the whole probe model so welded/child parts follow the Padding.
+        local model = part.Parent
+        if model.PrimaryPart then
+            model:PivotTo(cf * part.CFrame:ToObjectSpace(model:GetPivot()))
+        else
+            part.CFrame = cf
+        end
     end
 
     local function UpdateSpots()
@@ -423,37 +471,63 @@ return function(tab)
             if #spotDots > 0 then ClearSpots() end
             return
         end
-        if os.clock() - lastSpots < 1 then return end
+        if os.clock() - lastSpots < 2 then return end
         lastSpots = os.clock()
         ClearSpots()
 
-        local char = LocalPlayer.Character
-        local root = char and char:FindFirstChild("HumanoidRootPart")
-        if not root then return end
+        local check, p = GetIsValid(), GetProbe()
+        local floorNum = MyFloor()
+        local floor = active and floorNum and active:FindFirstChild("Floor" .. floorNum)
+        if not (check and p and floor and floor:FindFirstChild("Walls")) then return end
 
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = {char, Holder()}
+        local origin = MyPos()
+        local size = p.Part.Size
+        local step = math.max(0.5, math.floor(math.min(size.X, size.Y) / 0.5) * 0.5)
+        local tried, budget = 0, 2500
 
-        for _, height in ipairs({0.5, 2}) do
-            for i = 0, 47 do
-                local a = i / 48 * math.pi * 2
-                local dir = Vector3.new(math.cos(a), 0, math.sin(a)) * settings.SpotRange
-                local hit = Workspace:Raycast(root.Position + Vector3.new(0, height, 0), dir, params)
-                if hit and math.abs(hit.Normal.Y) < 0.2 and not NearNote(hit.Position) then
-                    local dot = Instance.new("Part")
-                    dot.Name = "DawnsDreamSpot"
-                    dot.Anchored, dot.CanCollide, dot.CanQuery, dot.CanTouch = true, false, false, false
-                    dot.Size = Vector3.new(0.6, 0.6, 0.1)
-                    dot.Material = Enum.Material.Neon
-                    dot.Color = SPOT_COLOR
-                    dot.Transparency = 0.25
-                    dot.CFrame = CFrame.lookAt(hit.Position + hit.Normal * 0.06, hit.Position + hit.Normal)
-                    dot.Parent = Workspace.CurrentCamera
-                    table.insert(spotDots, dot)
+        for _, wall in ipairs(floor.Walls:GetChildren()) do
+            if wall:IsA("BasePart") and (wall.Position - origin).Magnitude <= settings.SpotRange + wall.Size.Magnitude / 2 then
+                local wcf, ws = wall.CFrame, wall.Size
+                -- The four side faces (normal, half-depth, face width axis).
+                local faces = {
+                    {wcf.LookVector, ws.Z / 2, wcf.RightVector, ws.X},
+                    {-wcf.LookVector, ws.Z / 2, wcf.RightVector, ws.X},
+                    {wcf.RightVector, ws.X / 2, wcf.LookVector, ws.Z},
+                    {-wcf.RightVector, ws.X / 2, wcf.LookVector, ws.Z},
+                }
+                for _, face in ipairs(faces) do
+                    local normal, depth, across, width = face[1], face[2], face[3], face[4]
+                    if math.abs(normal.Y) < 0.1 and width >= size.X then
+                        local center = wall.Position + normal * depth
+                        for u = -width / 2 + size.X / 2, width / 2 - size.X / 2, step do
+                            for v = -ws.Y / 2 + size.Y / 2, ws.Y / 2 - size.Y / 2, step do
+                                tried = tried + 1
+                                if tried > budget or #spotDots >= settings.SpotMax then break end
+                                local pos = center + across * u + wcf.UpVector * v
+                                if (pos - origin).Magnitude <= settings.SpotRange then
+                                    local cf = CFrame.new(pos, pos + normal) + normal * (size.Z / 2)
+                                    Place(p.Part, cf)
+                                    local ok, good = pcall(check, p.Part, floorNum)
+                                    if ok and good then
+                                        local dot = Instance.new("Part")
+                                        dot.Name = "DawnsDreamSpot"
+                                        dot.Anchored, dot.CanCollide, dot.CanQuery, dot.CanTouch = true, false, false, false
+                                        dot.Size = Vector3.new(size.X * 0.9, size.Y * 0.9, 0.05)
+                                        dot.Material = Enum.Material.Neon
+                                        dot.Color = SPOT_COLOR
+                                        dot.Transparency = 0.55
+                                        dot.CFrame = CFrame.new(pos, pos + normal) + normal * 0.05
+                                        dot.Parent = Workspace.CurrentCamera
+                                        table.insert(spotDots, dot)
+                                    end
+                                end
+                            end
+                        end
+                    end
                 end
             end
         end
+        Place(p.Part, CFrame.new(0, -5000, 0))
     end
     tab:Add(ClearSpots)
 
@@ -487,11 +561,13 @@ return function(tab)
     local espSection = ui.Section(list, "ESP", 2, "Dream.Esp", true)
     ui.Toggle(espSection, "Entities (red): spiders, shadows, anything with a humanoid", settings, "EntityEsp", 1, Save)
     ui.Toggle(espSection, "Items (green): keys, clocks, lecterns, computers", settings, "ItemEsp", 2, Save)
-    ui.Toggle(espSection, "Note placement spots (green dots on free wall)", settings, "SpotEsp", 3, Save)
-    ui.Slider(espSection, "Spot search range", settings, "SpotRange", 4, {Min = 5, Max = 60}, Save)
-    ui.Label(espSection, "Placement spots are a first guess (free wall, no note within 2.5 studs). Press "
-        .. "'Save game code' below and send me the file so I can match the game's real rules.",
-        5, {Faded = true, Height = 44})
+    ui.Toggle(espSection, "Note placement spots (green = the game would accept a note here)", settings, "SpotEsp", 3, Save)
+    ui.Choice(espSection, "Note size", settings, "SpotSize", 4, {"M", "L"}, Save)
+    ui.Slider(espSection, "Spot search range", settings, "SpotRange", 5, {Min = 5, Max = 80}, Save)
+    ui.Slider(espSection, "Max spots shown", settings, "SpotMax", 6, {Min = 10, Max = 400}, Save)
+    ui.Label(espSection, "Uses the game's own placement check on your current floor (walls, height, "
+        .. "floating, overlap with other notes and the clock). M = small note, L = large.",
+        7, {Faded = true, Height = 44})
 
     local toolsSection = ui.Section(list, "Console & research", 3, "Dream.Tools", true)
 
@@ -504,8 +580,9 @@ return function(tab)
         local c = ConsoleGui()
         if not c then log("Warning", "No Console gui found in PlayerGui") return end
         c.Enabled = not c.Enabled
-        for _, f in ipairs(c:GetChildren()) do
-            if f:IsA("GuiObject") then f.Visible = c.Enabled end
+        local box = c:FindFirstChild("Frame") and c.Frame:FindFirstChild("TextBox")
+        if box then
+            if c.Enabled then box:CaptureFocus() else box:ReleaseFocus() end
         end
         log("Event", "Console " .. (c.Enabled and "shown" or "hidden"))
     end)
@@ -533,8 +610,8 @@ return function(tab)
         log("Event", "Saved " .. #out .. " scripts to " .. tostring(path))
     end)
 
-    ui.Label(toolsSection, "The game has its own console (one badge needs it). Use the button to show it, and "
-        .. "'Save game code' so I can list every command.", 3, {Faded = true, Height = 44})
+    ui.Label(toolsSection, "Console opens with the \\ key too. Typed lines go to the server, except two local ones: "
+        .. "'c<text>' says text in console chat, 's<noteId>' highlights a note (s alone clears).", 3, {Faded = true, Height = 44})
 
     if Dawn.Tools then
         tab:Add(Dawn.Tools.AddProfile({
