@@ -227,27 +227,42 @@ return function(tab)
         return out
     end
 
-    -- Top-surface waypoints through a piece, ordered from its Start to its End.
+    -- Standable blocks of a piece, in walking order: start at Start, then keep stepping to the
+    -- nearest block not visited yet, finishing on End. That follows wrap-arounds and bends
+    -- instead of cutting a straight line through walls. Tall parts (walls) are skipped.
+    local waypointCache = setmetatable({}, {__mode = "k"})
     local function Waypoints(m)
+        if waypointCache[m] then return waypointCache[m] end
         local start, finish = m:FindFirstChild("Start"), m:FindFirstChild("End")
-        local from = start and start.Position or m:GetPivot().Position
-        local to = finish and finish.Position or from
-        local dir = (to - from)
-        local pts = {}
-        for _, d in ipairs(m:GetChildren()) do
-            if d:IsA("BasePart") and d.CanCollide and d.Transparency < 1 or d == start or d == finish then
-                if d:IsA("BasePart") then
-                    local top = d.Position + Vector3.new(0, d.Size.Y / 2 + 3, 0)
-                    if d:IsA("TrussPart") then top = d.Position + Vector3.new(0, d.Size.Y / 2 + 3, 0) end
-                    local along = dir.Magnitude > 0 and (d.Position - from):Dot(dir.Unit) or 0
-                    table.insert(pts, {Pos = top, Along = along})
-                end
+        local blocks = {}
+        for _, d in ipairs(m:GetDescendants()) do
+            if d:IsA("BasePart") and d ~= start and d ~= finish and d.CanCollide
+                and (d.Size.Y <= 6 or d:IsA("TrussPart")) then
+                table.insert(blocks, d)
             end
         end
-        table.sort(pts, function(a, b) return a.Along < b.Along end)
+        local ordered = {}
+        if start then table.insert(ordered, start) end
+        local cur = start and start.Position or m:GetPivot().Position
+        while #blocks > 0 do
+            local bi, bd = 1, math.huge
+            for i, b in ipairs(blocks) do
+                local d = (b.Position - cur).Magnitude
+                if d < bd then bi, bd = i, d end
+            end
+            local b = table.remove(blocks, bi)
+            table.insert(ordered, b)
+            cur = b.Position
+        end
+        if finish then table.insert(ordered, finish) end
+        local pts = {}
+        for _, part in ipairs(ordered) do
+            local top = part.Position + Vector3.new(0, part.Size.Y / 2, 0)
+            table.insert(pts, {Pos = top, Part = part, Truss = part:IsA("TrussPart")})
+        end
+        waypointCache[m] = pts
         return pts
     end
-
     -- Movement helpers ----------------------------------------------------------------------
     -- The game's ControlModule rewrites Humanoid.Jump and Humanoid:Move every frame, so jumps
     -- go through ChangeState and walking is re-applied right after the character step.
@@ -280,7 +295,7 @@ return function(tab)
         if not OnGround(hum) then debug.edge = "in the air" return end
         local move = hum.MoveDirection
         if move.Magnitude < 0.1 then debug.edge = "standing still" return end
-        if not GroundBelow(c, root.Position + move.Unit * 1.6, 5) then
+        if not GroundBelow(c, root.Position + move.Unit * 0.9, 4.5) then
             debug.edge = "edge -> jump"
             Jump(hum)
         else
@@ -289,100 +304,116 @@ return function(tab)
     end
 
     -- Autopilot -----------------------------------------------------------------------------
-    -- Walks (real walking at your WalkSpeed) along the tops of the real pieces in order.
-    --   Behind (2+ pieces left behind you that are about to despawn, or lots of path ahead):
-    --     cuts corners by jumping straight to a farther block within jump reach.
-    --   Ahead (on the newest piece, near its end): waits until the next piece spawns.
+    -- Walks the blocks in order at your normal WalkSpeed. Progress only ever moves forward.
+    --   Normal: block to block; jumps at the edge of a gap, or when the next block is higher.
+    --   Behind (the piece you're on is about to despawn): jumps straight to the farthest
+    --     block in reach to skip ahead.
+    --   Ahead (standing on the newest piece's last block): waits until the next one spawns.
 
     local JUMP_REACH = 9 -- studs flat at 20 speed, 50 jump power
-    local route, routeOwner, lastRouteBuild = {}, {}, 0
-    local target, waitUntil = nil, 0
+    local BEHIND_AGE = 3 -- pieces despawn after ~3-5 beats
+    local route = {}
+    local progress -- {Piece = model, K = waypoint index}
+    local walkDir = Vector3.zero
     local status = "idle"
+    local waitUntil = 0
 
-    local function PieceUnder(c, root, pieces)
-        local hit = GroundBelow(c, root.Position, 8)
-        if not hit then return nil end
-        for i, m in ipairs(pieces) do
-            if hit.Instance:IsDescendantOf(m) then return i end
-        end
-    end
-
-    local function BuildRoute()
-        route, routeOwner = {}, {}
-        local pieces = RealPieces()
-        for i, m in ipairs(pieces) do
-            for _, p in ipairs(Waypoints(m)) do
-                table.insert(route, p.Pos)
-                table.insert(routeOwner, i)
+    local function Rebuild()
+        route = {}
+        for _, m in ipairs(RealPieces()) do
+            for k, p in ipairs(Waypoints(m)) do
+                table.insert(route, {Pos = p.Pos, Piece = m, K = k, Truss = p.Truss, Part = p.Part})
             end
         end
-        return pieces
     end
 
-    local function NextIndex(rootPos)
-        -- The waypoint right after the closest one.
-        local best, bi = math.huge, 1
-        for i, p in ipairs(route) do
-            local d = (Vector3.new(p.X, 0, p.Z) - Vector3.new(rootPos.X, 0, rootPos.Z)).Magnitude + math.abs(p.Y - rootPos.Y) * 0.5
-            if d < best then best, bi = d, i end
+    local function IndexOfProgress(rootPos)
+        if progress then
+            for i, w in ipairs(route) do
+                if w.Piece == progress.Piece and w.K == progress.K then return i end
+            end
         end
-        if best < 2.5 then bi = bi + 1 end
-        return math.min(bi, #route)
+        -- Lost track (start, or that piece despawned): nearest block that's not behind us.
+        local bi, bd = 1, math.huge
+        for i, w in ipairs(route) do
+            local d = (w.Pos - rootPos).Magnitude
+            if d < bd then bi, bd = i, d end
+        end
+        return bi
     end
 
-    local walkDir = Vector3.zero
+    local function Flat(v) return Vector3.new(v.X, 0, v.Z) end
 
     local function AutopilotThink()
         local c, hum, root = Parts()
         if not (hum and root) or hum.Health <= 0 or not RunStarted() then
-            walkDir, status = Vector3.zero, "waiting for run"
+            walkDir, status, progress = Vector3.zero, "waiting for run", nil
             return
         end
-        local pieces = BuildRoute()
-        if #route == 0 then walkDir = Vector3.zero return end
+        Rebuild()
+        if #route == 0 then walkDir, status = Vector3.zero, "no path" return end
 
-        local here = PieceUnder(c, root, pieces) or 1
-        local ahead = #pieces - here
-        local i = NextIndex(root.Position)
-        local goal = route[i]
+        local i = IndexOfProgress(root.Position)
+        local feet = root.Position - Vector3.new(0, 3, 0)
 
-        -- Too far ahead: on the newest piece and close to its end -> wait for the next one.
-        if ahead == 0 and (route[#route] - root.Position).Magnitude < 4 then
-            walkDir, status = Vector3.zero, "waiting for the next piece"
-            waitUntil = os.clock() + 0.5
+        -- Reached this block? Move on.
+        local w = route[i]
+        if Flat(w.Pos - feet).Magnitude < 1.3 and math.abs(w.Pos.Y - feet.Y) < 2.5 and OnGround(hum) then
+            if i < #route then i = i + 1 end
+            w = route[i]
+        end
+
+        -- Which piece we're standing on, and how old it is.
+        local hit = GroundBelow(c, root.Position, 8)
+        local onPiece
+        if hit then
+            for _, r in ipairs(route) do
+                if hit.Instance:IsDescendantOf(r.Piece) then onPiece = r.Piece break end
+            end
+        end
+        local age = onPiece and onPiece:GetAttribute("SectionAge") or 0
+        local newest = route[#route].Piece
+
+        -- Ahead: at the very last block -> wait for the next piece.
+        if i == #route and Flat(route[#route].Pos - feet).Magnitude < 2 then
+            walkDir, status = Vector3.zero, "ahead: waiting for next piece"
+            progress = {Piece = w.Piece, K = w.K}
             return
         end
-        if os.clock() < waitUntil then walkDir = Vector3.zero return end
 
-        -- Behind: jump straight to the farthest block in reach.
-        local behind = here <= 1 and #pieces >= 3 or ahead >= 4
+        -- Behind: the piece under us is about to despawn -> skip to the farthest block in reach.
+        local behind = onPiece and onPiece ~= newest and age >= BEHIND_AGE
         if behind and OnGround(hum) then
-            for j = math.min(i + 5, #route), i + 1, -1 do
-                local p = route[j]
-                local flat = Vector3.new(p.X - root.Position.X, 0, p.Z - root.Position.Z).Magnitude
-                if flat <= JUMP_REACH and p.Y - root.Position.Y <= 5 then
-                    goal, i = p, j
+            for j = math.min(i + 6, #route), i + 1, -1 do
+                local p = route[j].Pos
+                if Flat(p - feet).Magnitude <= JUMP_REACH and p.Y - feet.Y <= 4 and not route[j].Truss then
+                    i, w = j, route[j]
                     break
                 end
             end
-            status = "catching up"
+            status = "behind: skipping ahead (piece age " .. age .. ")"
         else
-            status = "walking"
+            status = "walking (piece age " .. age .. ")"
         end
 
-        target = goal
-        local d = goal - root.Position
-        local flat = Vector3.new(d.X, 0, d.Z)
-        walkDir = flat.Magnitude > 0.3 and flat.Unit or Vector3.zero
+        progress = {Piece = w.Piece, K = w.K}
+        local d = w.Pos - feet
+        local flat = Flat(d)
+        walkDir = flat.Magnitude > 0.4 and flat.Unit or Vector3.zero
+        -- Trusses: keep pushing into it so the character climbs, even when right underneath.
+        if w.Truss and d.Y > 0.5 then
+            local toTruss = Flat(w.Part.Position - root.Position)
+            walkDir = toTruss.Magnitude > 0.05 and toTruss.Unit or Flat(root.CFrame.LookVector).Unit
+        end
 
-        -- Jump if there's a gap between here and the goal, or the goal is higher up.
-        if OnGround(hum) then
-            local mid = root.Position + flat * math.min(0.5, 3 / math.max(flat.Magnitude, 0.01))
-            local gap = flat.Magnitude > 2 and not GroundBelow(c, mid, 6)
-            if gap or d.Y > 1.2 or (behind and flat.Magnitude > 4) then Jump(hum) end
+        -- Jumping: right at the edge of a gap, or when the block ahead is higher and close.
+        if OnGround(hum) and not w.Truss then
+            local edge = walkDir.Magnitude > 0 and not GroundBelow(c, root.Position + walkDir * 1.0, 4.5)
+            local step = d.Y > 1.2 and flat.Magnitude < 7
+            local skipJump = behind and flat.Magnitude > 3
+            if edge or step or skipJump then Jump(hum) end
         end
     end
-
     local thinkAcc = 0
     RunService:BindToRenderStep("DawnsEveryJumpAutopilot", Enum.RenderPriority.Character.Value + 1, function(dt)
         if not settings.Autopilot then return end
