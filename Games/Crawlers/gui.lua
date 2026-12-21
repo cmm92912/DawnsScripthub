@@ -46,7 +46,8 @@ return function(tab)
     ui.Defaults(settings, {
         CrawlerEsp = true, CrawlerChams = true, ShowDistance = true,
         PlayerEsp = false, MimicEsp = true,
-        AutoEscape = true, EscapeRate = 20,
+        AutoEscape = true, EscapeRate = 15,
+        SilentAim = false, AimFov = 200, ShowFov = true, AimVisible = false,
         Info = true, InfoPos = {},
         LogNet = false
     })
@@ -69,6 +70,37 @@ return function(tab)
         return screen
     end
     tab:Add(function() if screen then screen:Destroy() end end)
+
+    -- The game's own tables, found in memory (require() from here would give a separate copy).
+    local function FindTable(keys)
+        if type(getgc) ~= "function" then return nil end
+        for _, v in ipairs(getgc(true)) do
+            if type(v) == "table" then
+                local ok = true
+                for _, k in ipairs(keys) do
+                    if rawget(v, k) == nil then ok = false break end
+                end
+                if ok then return v end
+            end
+        end
+    end
+
+    local NetClient, Views
+    local lastNet, lastViews = -10, -10
+    local function Net()
+        if not NetClient and os.clock() - lastNet > 3 then
+            lastNet = os.clock()
+            NetClient = FindTable({"Struggle", "Items", "Movement", "Round", "Crawler"})
+        end
+        return NetClient
+    end
+    local function ViewsTable()
+        if not Views and os.clock() - lastViews > 3 then
+            lastViews = os.clock()
+            Views = FindTable({"crawlers", "drawn", "holding"})
+        end
+        return Views
+    end
 
     local function MyChar() return LocalPlayer.Character end
     local function MyPos()
@@ -229,7 +261,11 @@ return function(tab)
             while settings.AutoEscape do
                 local c = MyChar()
                 if not (c and c:GetAttribute("CrawlerHeld")) then break end
-                if vim then
+                local net = Net()
+                if net and net.Struggle and net.Struggle.Mash then
+                    -- Same message the game sends per key press (false = keyboard player).
+                    pcall(net.Struggle.Mash.Fire, false)
+                elseif vim then
                     vim:SendKeyEvent(true, key, false, game)
                     task.wait()
                     vim:SendKeyEvent(false, key, false, game)
@@ -428,12 +464,109 @@ return function(tab)
     table.insert(attrMark, LocalPlayer.CharacterAdded:Connect(WatchChar))
     tab:Add(function() for _, c in ipairs(attrMark) do c:Disconnect() end end)
 
+    -- Silent aim -----------------------------------------------------------------------------
+    -- The server works out hits itself from what the shot message says: Slot, Origin, Aim
+    -- (a direction), Scoped and Seen (lag-compensation time). So swapping Aim for the direction
+    -- to a crawler makes the server's own raycast land on it. Targets come from the game's
+    -- crawler list (Views.crawlers), the same positions your screen draws.
+
+    local fovCircle
+    local function CrawlerTargets()
+        local out = {}
+        local v = ViewsTable()
+        if v and v.crawlers then
+            for _, c in pairs(v.crawlers) do
+                if type(c) == "table" and c.cf and not c.ragdoll then
+                    table.insert(out, {Pos = c.cf.Position, Model = c.model})
+                end
+            end
+        else
+            local views = Workspace:FindFirstChild("CrawlerViews")
+            for _, m in ipairs(views and views:GetChildren() or {}) do
+                if m:IsA("Model") and IsLive(m) then table.insert(out, {Pos = m:GetPivot().Position, Model = m}) end
+            end
+        end
+        return out
+    end
+
+    local aimParams = RaycastParams.new()
+    aimParams.FilterType = Enum.RaycastFilterType.Exclude
+
+    local function PickTarget(origin)
+        local cam = Workspace.CurrentCamera
+        local mouse = UserInputService:GetMouseLocation()
+        local best, bestScore
+        for _, t in ipairs(CrawlerTargets()) do
+            local sp, onScreen = cam:WorldToViewportPoint(t.Pos)
+            if onScreen then
+                local d = (Vector2.new(sp.X, sp.Y) - mouse).Magnitude
+                if d <= settings.AimFov then
+                    local ok = true
+                    if settings.AimVisible then
+                        aimParams.FilterDescendantsInstances = {MyChar(), Workspace:FindFirstChild("CrawlerViews")}
+                        ok = Workspace:Raycast(origin, t.Pos - origin, aimParams) == nil
+                    end
+                    if ok and (not bestScore or d < bestScore) then best, bestScore = t, d end
+                end
+            end
+        end
+        return best
+    end
+
+    local patchedItems, originalFire
+    local function PatchFire()
+        local net = Net()
+        local items = net and net.Items and net.Items.Fire
+        if not items or patchedItems == items then return end
+        patchedItems = items
+        originalFire = items.Fire
+        items.Fire = function(shot, ...)
+            if settings.SilentAim and type(shot) == "table" and typeof(shot.Origin) == "Vector3" then
+                local ok, target = pcall(PickTarget, shot.Origin)
+                if ok and target then
+                    shot.Aim = (target.Pos - shot.Origin).Unit
+                end
+            end
+            return originalFire(shot, ...)
+        end
+        log("Event", "Silent aim hooked into the game's shot message")
+    end
+    tab:Add(function()
+        if patchedItems and originalFire then patchedItems.Fire = originalFire end
+        if fovCircle then fovCircle:Destroy() end
+    end)
+
+    local function UpdateFov()
+        local want = settings.SilentAim and settings.ShowFov
+        if not want then
+            if fovCircle then fovCircle.Visible = false end
+            return
+        end
+        if not fovCircle or not fovCircle.Parent then
+            fovCircle = Instance.new("Frame")
+            fovCircle.Name = "CrawlersFov"
+            fovCircle.BackgroundTransparency = 1
+            fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+            fovCircle.Parent = Holder()
+            Instance.new("UICorner", fovCircle).CornerRadius = UDim.new(1, 0)
+            local st = Instance.new("UIStroke", fovCircle)
+            st.Color = ACCENT
+            st.Transparency = 0.4
+        end
+        local m = UserInputService:GetMouseLocation()
+        fovCircle.Visible = true
+        fovCircle.Size = UDim2.fromOffset(settings.AimFov * 2, settings.AimFov * 2)
+        fovCircle.Position = UDim2.fromOffset(m.X, m.Y)
+    end
+
     -- Main loop -------------------------------------------------------------------------------
 
     local acc = 0
     local loop = RunService.Heartbeat:Connect(function(dt)
         local c = MyChar()
         if settings.AutoEscape and c and c:GetAttribute("CrawlerHeld") then EscapeLoop() end
+        if settings.SilentAim then pcall(PatchFire) end
+        pcall(UpdateFov)
         acc = acc + dt
         if acc < 0.15 then return end
         acc = 0
@@ -453,16 +586,24 @@ return function(tab)
     ui.Label(espSection, "Crawler red · Leaper orange · Spinner purple · Stinger yellow · Armored grey · "
         .. "Mimic teal", 6, {Faded = true, Height = 30})
 
-    local escSection = ui.Section(list, "Grabs", 2, "Crawlers.Grabs", true)
-    ui.Toggle(escSection, "Auto escape (mash break-free while grabbed)", settings, "AutoEscape", 1, Save)
-    ui.Slider(escSection, "Presses per second", settings, "EscapeRate", 2, {Min = 5, Max = 60}, Save)
-    ui.Label(escSection, "Uses your break-free key from the game's settings. If it doesn't break you out, "
-        .. "turn on the network log, get grabbed once, and save it.", 3, {Faded = true, Height = 44})
+    local aimSection = ui.Section(list, "Silent aim", 2, "Crawlers.Aim", true)
+    ui.Toggle(aimSection, "Silent aim at crawlers", settings, "SilentAim", 1, Save)
+    ui.Slider(aimSection, "Aim circle size (px)", settings, "AimFov", 2, {Min = 30, Max = 800}, Save)
+    ui.Toggle(aimSection, "Show aim circle", settings, "ShowFov", 3, Save)
+    ui.Toggle(aimSection, "Only crawlers with nothing in the way", settings, "AimVisible", 4, Save)
+    ui.Label(aimSection, "Shots still come from your gun; the server's own hit check gets pointed at the "
+        .. "crawler closest to your cursor inside the circle.", 5, {Faded = true, Height = 30})
 
-    local infoSection = ui.Section(list, "Round info", 3, "Crawlers.Info", true)
+    local escSection = ui.Section(list, "Grabs", 3, "Crawlers.Grabs", true)
+    ui.Toggle(escSection, "Auto escape (sends the game's struggle message while grabbed)", settings, "AutoEscape", 1, Save)
+    ui.Slider(escSection, "Presses per second", settings, "EscapeRate", 2, {Min = 5, Max = 60}, Save)
+    ui.Label(escSection, "Sends Struggle.Mash directly (the message your break-free key sends). If the "
+        .. "server ignores fast mashing, lower the rate.", 3, {Faded = true, Height = 30})
+
+    local infoSection = ui.Section(list, "Round info", 4, "Crawlers.Info", true)
     ui.Toggle(infoSection, "Info panel (map, crawlers alive, reload, stamina)", settings, "Info", 1, Save)
 
-    local research = ui.Section(list, "Research", 4, "Crawlers.Research", true)
+    local research = ui.Section(list, "Research", 5, "Crawlers.Research", true)
     ui.Toggle(research, "Log network messages (Blink bytes)", settings, "LogNet", 1, function()
         Save()
         if settings.LogNet then netLines = {} netStart = os.clock() NetMark("log started") end
