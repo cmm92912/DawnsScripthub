@@ -3,7 +3,8 @@
 -- Other > Dawn native: every game script in Universal/gamelist.lua, each with a
 -- Load button. Loading one adds its tab; loading it again reloads it.
 
-local ROW_HEIGHT = 40
+local ROW_HEIGHT = 46
+local REPO_API = "https://api.github.com/repos/cmm92912/DawnsScripthub/commits?per_page=1"
 local BUTTON_WIDTH = 110
 local RIGHT_GAP = 40
 
@@ -15,6 +16,41 @@ return function(GUI, GuiData, page, Options)
     local frame = page.Frame
 
     local rows = {}
+    local HttpService = game:GetService("HttpService")
+
+    -- Last-updated times come from GitHub (latest commit touching that path).
+    local function UrlPath(path)
+        return (path:gsub(" ", "%%20"))
+    end
+
+    local function FetchUpdated(path)
+        local url = REPO_API .. (path and ("&path=" .. UrlPath(path)) or "")
+        local ok, body = pcall(function() return game:HttpGet(url, true) end)
+        if not ok then return nil end
+        local okJson, data = pcall(HttpService.JSONDecode, HttpService, body)
+        local iso = okJson and type(data) == "table" and data[1] and data[1].commit
+            and data[1].commit.committer and data[1].commit.committer.date
+        if not iso then return nil end
+        local okDate, dt = pcall(DateTime.fromIsoDate, iso)
+        return okDate and dt or nil
+    end
+
+    local function Ago(dt)
+        local secs = math.max(0, DateTime.now().UnixTimestamp - dt.UnixTimestamp)
+        local function unit(n, word) n = math.floor(n) return n .. " " .. word .. (n == 1 and "" or "s") .. " ago" end
+        if secs < 60 then return "just now" end
+        if secs < 3600 then return unit(secs / 60, "minute") end
+        if secs < 86400 then return unit(secs / 3600, "hour") end
+        return unit(secs / 86400, "day")
+    end
+
+    local function UpdatedText(dt)
+        if not dt then return "Latest update: unknown" end
+        local okFmt, when = pcall(function() return dt:FormatLocalTime("MMM D, h:mm A", "en-us") end)
+        return "Latest update: " .. (okFmt and when or "?") .. ", " .. Ago(dt)
+    end
+
+    local timeLabels = {} -- {Label, Get = function() return dt end}
 
     local function NewLabel(parent, text, size)
         local label = Instance.new("TextLabel")
@@ -35,8 +71,19 @@ return function(GUI, GuiData, page, Options)
     local intro = NewLabel(frame, "Load one of Dawn's game scripts. Its tab shows up on the right.", 14)
 
     intro.Size = UDim2.new(1, -RIGHT_GAP, 0, 20)
-    intro.LayoutOrder = 0
+    intro.LayoutOrder = -1
     intro.TextTransparency = 0.35
+
+    local overall = NewLabel(frame, "Latest update: checking...", 13)
+    overall.Size = UDim2.new(1, -RIGHT_GAP, 0, 18)
+    overall.LayoutOrder = 0
+    overall.TextTransparency = 0.2
+    local overallTime
+    table.insert(timeLabels, {Label = overall, Get = function() return overallTime end, Prefix = "Scripthub "})
+    task.spawn(function()
+        overallTime = FetchUpdated(nil)
+        overall.Text = "Scripthub " .. UpdatedText(overallTime):gsub("^L", "l")
+    end)
 
     local status = NewLabel(frame, "", 14)
 
@@ -78,7 +125,20 @@ return function(GUI, GuiData, page, Options)
 
         local name = NewLabel(row, DisplayName(entry), 15)
 
-        name.Size = UDim2.new(1, -(BUTTON_WIDTH + 12), 1, 0)
+        name.Size = UDim2.new(1, -(BUTTON_WIDTH + 12), 0, 24)
+
+        local updated = NewLabel(row, "Latest update: checking...", 12)
+        updated.Size = UDim2.new(1, -(BUTTON_WIDTH + 12), 0, 18)
+        updated.Position = UDim2.fromOffset(0, 24)
+        updated.TextTransparency = 0.4
+
+        local folder = type(entry.Script) == "string" and entry.Script:match("^(.*)/[^/]+$")
+        local updatedTime
+        table.insert(timeLabels, {Label = updated, Get = function() return updatedTime end})
+        task.spawn(function()
+            updatedTime = folder and FetchUpdated(folder)
+            if updated.Parent then updated.Text = UpdatedText(updatedTime) end
+        end)
 
         local button = GUI.CreateWidget("Button", row, {
             Name = "Load",
@@ -138,6 +198,20 @@ return function(GUI, GuiData, page, Options)
     end
 
     Refresh()
+
+    -- Keep the "x minutes ago" parts current.
+    task.spawn(function()
+        while frame.Parent do
+            task.wait(30)
+            for _, t in ipairs(timeLabels) do
+                local dt = t.Get()
+                if dt and t.Label.Parent then
+                    local text = UpdatedText(dt)
+                    t.Label.Text = t.Prefix and (t.Prefix .. text:gsub("^L", "l")) or text
+                end
+            end
+        end
+    end)
 
     return {
         Refresh = Refresh
