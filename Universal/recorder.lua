@@ -267,9 +267,13 @@ return function(Dawn, options)
     end)
 
     -- Save
+    local okName, placeInfo = pcall(function()
+        return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+    end)
     local lines = {
         "Dawn's Scripthub recording",
         "Label: " .. tostring(options.Label or "none"),
+        "Game: " .. tostring(okName and placeInfo and placeInfo.Name or "unknown"),
         "Date: " .. os.date("%Y-%m-%d %H:%M:%S"),
         "PlaceId: " .. tostring(game.PlaceId),
         "Length: " .. duration .. "s",

@@ -19,7 +19,7 @@ local BuildTab = Dawn.Fetch("Games/Crawlers/gui.lua")
 
 Dawn.AddGame({
     Id = "Crawlers", -- must match the Id in Universal/gamelist.lua
-    Name = "Crawlers",
+    Name = "Evil Crawling Things",
     Build = BuildTab
 })
 

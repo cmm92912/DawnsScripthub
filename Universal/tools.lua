@@ -117,6 +117,20 @@ return function(Dawn, page)
         return list
     end
 
+    -- The game's real name (cached), cleaned up so it's safe in a file name.
+    local gameName
+    local function GameName()
+        if gameName == nil then
+            local ok, info = pcall(function()
+                return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+            end)
+            local name = ok and info and info.Name or ""
+            name = name:gsub("[%c\\/:%*%?\"<>|%[%]]", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+            gameName = name:sub(1, 40)
+        end
+        return gameName
+    end
+
     local function Label()
         local label = settings.Label
 
@@ -128,6 +142,11 @@ return function(Dawn, page)
             if profile.Name then
                 return profile.Name .. " " .. label
             end
+        end
+
+        local name = GameName()
+        if name ~= "" then
+            return name .. " " .. label
         end
 
         return label

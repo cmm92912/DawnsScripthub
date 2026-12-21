@@ -59,7 +59,7 @@ return {
 
     {
         Id = "Crawlers",
-        Name = "Crawlers",
+        Name = "Evil Crawling Things",
         Script = "Games/Crawlers/main.lua",
         PlaceIds = {95651261712519},
         GameIds = {10773167150}

@@ -160,6 +160,13 @@ return function(Dawn, options)
 
     Add("Dawn's Scripthub game dump")
     Add("Label: " .. tostring(options.Label or "none"))
+    do
+        local ok, info = pcall(function()
+            return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+        end)
+        Add("Game: " .. tostring(ok and info and info.Name or "unknown"))
+    end
+
     Add("Date: " .. os.date("%Y-%m-%d %H:%M:%S"))
     Add("PlaceId: " .. tostring(game.PlaceId) .. "   GameId: " .. tostring(game.GameId))
     Add("You: " .. localPlayer.Name .. "  team=" .. tostring(localPlayer.Team and localPlayer.Team.Name))
