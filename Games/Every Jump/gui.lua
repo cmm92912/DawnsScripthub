@@ -26,7 +26,7 @@ return function(tab)
     local function Save() Dawn.GameConfig.Save() end
     ui.Defaults(settings, {
         Preview = true, PreviewCount = 4, PreviewTransparency = 0.7,
-        EdgeJump = false, Autopilot = false, AutoSpeed = 22
+        EdgeJump = false, Autopilot = false
     })
 
     local page = tab:AddTop("Main", "Main")
@@ -232,85 +232,152 @@ return function(tab)
         return pts
     end
 
-    -- Auto-jump: edge jump ------------------------------------------------------------------
-    -- Jumps when the floor in front of you ends, while you steer.
+    -- Movement helpers ----------------------------------------------------------------------
+    -- The game's ControlModule rewrites Humanoid.Jump and Humanoid:Move every frame, so jumps
+    -- go through ChangeState and walking is re-applied right after the character step.
 
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
-    local function EdgeJump()
+    local function Parts()
         local c = Char()
-        local hum = c and c:FindFirstChildOfClass("Humanoid")
-        local root = c and c:FindFirstChild("HumanoidRootPart")
-        if not (hum and root) or hum.FloorMaterial == Enum.Material.Air then return end
+        return c, c and c:FindFirstChildOfClass("Humanoid"), c and c:FindFirstChild("HumanoidRootPart")
+    end
+
+    local function OnGround(hum)
+        return hum.FloorMaterial ~= Enum.Material.Air
+    end
+
+    local function Jump(hum)
+        if OnGround(hum) then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+
+    local function GroundBelow(c, pos, depth)
+        rayParams.FilterDescendantsInstances = {c, Workspace.CurrentCamera}
+        return Workspace:Raycast(pos, Vector3.new(0, -(depth or 6), 0), rayParams)
+    end
+
+    -- Edge jump: jumps when the floor in front of you ends, while you steer.
+    local function EdgeJump()
+        local c, hum, root = Parts()
+        if not (hum and root) or not OnGround(hum) then return end
         local move = hum.MoveDirection
         if move.Magnitude < 0.1 then return end
-        rayParams.FilterDescendantsInstances = {c, Workspace.CurrentCamera}
-        local ahead = root.Position + move.Unit * 2.2
-        local hit = Workspace:Raycast(ahead, Vector3.new(0, -6, 0), rayParams)
-        if not hit then hum.Jump = true end
+        if not GroundBelow(c, root.Position + move.Unit * 1.6, 5) then Jump(hum) end
     end
 
     -- Autopilot -----------------------------------------------------------------------------
-    -- Glides you along the real path (piece tops in order) and jumps at each new block,
-    -- staying behind the newest piece so it never runs off the end.
+    -- Walks (real walking at your WalkSpeed) along the tops of the real pieces in order.
+    --   Behind (2+ pieces left behind you that are about to despawn, or lots of path ahead):
+    --     cuts corners by jumping straight to a farther block within jump reach.
+    --   Ahead (on the newest piece, near its end): waits until the next piece spawns.
 
-    local route, routeIndex = {}, 1
-    local lastRouteBuild = 0
+    local JUMP_REACH = 9 -- studs flat at 20 speed, 50 jump power
+    local route, routeOwner, lastRouteBuild = {}, {}, 0
+    local target, waitUntil = nil, 0
+    local status = "idle"
+
+    local function PieceUnder(c, root, pieces)
+        local hit = GroundBelow(c, root.Position, 8)
+        if not hit then return nil end
+        for i, m in ipairs(pieces) do
+            if hit.Instance:IsDescendantOf(m) then return i end
+        end
+    end
 
     local function BuildRoute()
-        route = {}
-        for _, m in ipairs(RealPieces()) do
-            for _, p in ipairs(Waypoints(m)) do table.insert(route, p.Pos) end
-        end
-        -- Start from the waypoint closest to us.
-        local c = Char()
-        local root = c and c:FindFirstChild("HumanoidRootPart")
-        routeIndex = 1
-        if root then
-            local best = math.huge
-            for i, p in ipairs(route) do
-                local d = (p - root.Position).Magnitude
-                if d < best then best, routeIndex = d, i end
+        route, routeOwner = {}, {}
+        local pieces = RealPieces()
+        for i, m in ipairs(pieces) do
+            for _, p in ipairs(Waypoints(m)) do
+                table.insert(route, p.Pos)
+                table.insert(routeOwner, i)
             end
         end
+        return pieces
     end
 
-    local function Autopilot(dt)
-        local c = Char()
-        local hum = c and c:FindFirstChildOfClass("Humanoid")
-        local root = c and c:FindFirstChild("HumanoidRootPart")
-        if not (hum and root) or hum.Health <= 0 or not RunStarted() then return end
-        if os.clock() - lastRouteBuild > 0.25 then
-            lastRouteBuild = os.clock()
-            BuildRoute()
+    local function NextIndex(rootPos)
+        -- The waypoint right after the closest one.
+        local best, bi = math.huge, 1
+        for i, p in ipairs(route) do
+            local d = (Vector3.new(p.X, 0, p.Z) - Vector3.new(rootPos.X, 0, rootPos.Z)).Magnitude + math.abs(p.Y - rootPos.Y) * 0.5
+            if d < best then best, bi = d, i end
         end
-        local target = route[routeIndex + 1] or route[routeIndex]
-        if not target then return end
-        local pos = root.Position
-        local delta = target - pos
-        local step = settings.AutoSpeed * dt
-        local newPos
-        if delta.Magnitude <= step then
-            newPos = target
-            if route[routeIndex + 2] then
-                routeIndex = routeIndex + 1
-                hum.Jump = true
+        if best < 2.5 then bi = bi + 1 end
+        return math.min(bi, #route)
+    end
+
+    local walkDir = Vector3.zero
+
+    local function AutopilotThink()
+        local c, hum, root = Parts()
+        if not (hum and root) or hum.Health <= 0 or not RunStarted() then
+            walkDir, status = Vector3.zero, "waiting for run"
+            return
+        end
+        local pieces = BuildRoute()
+        if #route == 0 then walkDir = Vector3.zero return end
+
+        local here = PieceUnder(c, root, pieces) or 1
+        local ahead = #pieces - here
+        local i = NextIndex(root.Position)
+        local goal = route[i]
+
+        -- Too far ahead: on the newest piece and close to its end -> wait for the next one.
+        if ahead == 0 and (route[#route] - root.Position).Magnitude < 4 then
+            walkDir, status = Vector3.zero, "waiting for the next piece"
+            waitUntil = os.clock() + 0.5
+            return
+        end
+        if os.clock() < waitUntil then walkDir = Vector3.zero return end
+
+        -- Behind: jump straight to the farthest block in reach.
+        local behind = here <= 1 and #pieces >= 3 or ahead >= 4
+        if behind and OnGround(hum) then
+            for j = math.min(i + 5, #route), i + 1, -1 do
+                local p = route[j]
+                local flat = Vector3.new(p.X - root.Position.X, 0, p.Z - root.Position.Z).Magnitude
+                if flat <= JUMP_REACH and p.Y - root.Position.Y <= 5 then
+                    goal, i = p, j
+                    break
+                end
             end
+            status = "catching up"
         else
-            newPos = pos + delta.Unit * step
+            status = "walking"
         end
-        local flat = Vector3.new(delta.X, 0, delta.Z)
-        local look = flat.Magnitude > 0.05 and CFrame.lookAt(newPos, newPos + flat) or CFrame.new(newPos) * root.CFrame.Rotation
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.CFrame = look
+
+        target = goal
+        local d = goal - root.Position
+        local flat = Vector3.new(d.X, 0, d.Z)
+        walkDir = flat.Magnitude > 0.3 and flat.Unit or Vector3.zero
+
+        -- Jump if there's a gap between here and the goal, or the goal is higher up.
+        if OnGround(hum) then
+            local mid = root.Position + flat * math.min(0.5, 3 / math.max(flat.Magnitude, 0.01))
+            local gap = flat.Magnitude > 2 and not GroundBelow(c, mid, 6)
+            if gap or d.Y > 1.2 or (behind and flat.Magnitude > 4) then Jump(hum) end
+        end
     end
 
+    local thinkAcc = 0
+    RunService:BindToRenderStep("DawnsEveryJumpAutopilot", Enum.RenderPriority.Character.Value + 1, function(dt)
+        if not settings.Autopilot then return end
+        thinkAcc = thinkAcc + dt
+        if thinkAcc >= 0.05 then
+            thinkAcc = 0
+            pcall(AutopilotThink)
+        end
+        local _, hum = Parts()
+        if hum then hum:Move(walkDir, false) end
+    end)
+    tab:Add(function() pcall(RunService.UnbindFromRenderStep, RunService, "DawnsEveryJumpAutopilot") end)
     -- Loop ------------------------------------------------------------------------------------
 
     local acc = 0
     local conn = RunService.Heartbeat:Connect(function(dt)
-        if settings.Autopilot then pcall(Autopilot, dt) elseif settings.EdgeJump then pcall(EdgeJump) end
+        if settings.EdgeJump and not settings.Autopilot then pcall(EdgeJump) end
         acc = acc + dt
         if acc >= 0.1 then
             acc = 0
@@ -333,9 +400,8 @@ return function(tab)
 
     local jump = ui.Section(list, "Auto-jump", 2, "EveryJump.Jump", true)
     ui.Toggle(jump, "Edge jump (jumps when the floor ends; you steer)", settings, "EdgeJump", 1, Save)
-    ui.Toggle(jump, "Autopilot (follows the path and jumps for you)", settings, "Autopilot", 2, Save)
-    ui.Slider(jump, "Autopilot speed", settings, "AutoSpeed", 3, {Min = 10, Max = 40}, Save)
-    ui.Label(jump, "Autopilot only moves once your run has started (step on the start pad). "
-        .. "New pieces come every 0.8s, so ~20 speed keeps pace without outrunning the path.",
-        4, {Faded = true, Height = 44})
+    ui.Toggle(jump, "Autopilot (walks the path and jumps for you)", settings, "Autopilot", 2, Save)
+    ui.Label(jump, "Walks at your normal speed. Falling behind: it jumps straight to farther blocks to "
+        .. "catch up. Too far ahead: it waits on the newest piece until the next one spawns. "
+        .. "Starts once your run has.", 3, {Faded = true, Height = 58})
 end
