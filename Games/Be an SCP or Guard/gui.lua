@@ -365,6 +365,172 @@ return function(tab)
     end)
     tab:Add(function() fovConn:Disconnect() end)
 
+    -- SCP-173 teleport range + SCP-106 portal/trap ESP ------------------------------------
+    -- From SCP173Controls: 173 can teleport to any Floor-tagged spot, or onto a player (a kill),
+    -- within 40 studs measured in 3D (so floors above/below count), only while it's being
+    -- watched, with a 3s cooldown. Onto a player needs that player standing on a Floor part.
+
+    local CollectionService = game:GetService("CollectionService")
+    local TELEPORT_RANGE = 40
+
+    if settings.Range173 == nil then settings.Range173 = true end
+    if settings.Esp106 == nil then settings.Esp106 = true end
+
+    local espGui = Instance.new("Folder")
+    espGui.Name = "DawnsSCPGEsp"
+    espGui.Parent = Dawn.GuiData.Screen:GetInstance().Parent
+    tab:Add(function() espGui:Destroy() end)
+
+    local rayDown = RaycastParams.new()
+    rayDown.FilterType = Enum.RaycastFilterType.Exclude
+
+    local function OnFloor(char)
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return false end
+        rayDown.FilterDescendantsInstances = {char}
+        local hit = Workspace:Raycast(root.Position, Vector3.new(0, -5, 0), rayDown)
+        return hit ~= nil and CollectionService:HasTag(hit.Instance, "Floor")
+    end
+
+    local rings = {} -- [scp173 model] = {Sphere, Label, Text}
+
+    local function Ring(model, root)
+        local r = rings[model]
+        if r then return r end
+        local s = Instance.new("SphereHandleAdornment")
+        s.Adornee = root
+        s.Radius = TELEPORT_RANGE
+        s.AlwaysOnTop = false
+        s.ZIndex = 1
+        s.Transparency = 0.88
+        s.Parent = espGui
+        local b = Instance.new("BillboardGui")
+        b.Adornee = root
+        b.AlwaysOnTop = true
+        b.Size = UDim2.fromOffset(200, 30)
+        b.StudsOffset = Vector3.new(0, 5, 0)
+        b.Parent = espGui
+        local t = Instance.new("TextLabel")
+        t.BackgroundTransparency = 1
+        t.Size = UDim2.fromScale(1, 1)
+        t.Font = Enum.Font.GothamBold
+        t.TextSize = 14
+        t.TextStrokeTransparency = 0.3
+        t.Parent = b
+        r = {Sphere = s, Label = b, Text = t}
+        rings[model] = r
+        return r
+    end
+
+    local function DropRing(model)
+        local r = rings[model]
+        if r then r.Sphere:Destroy() r.Label:Destroy() rings[model] = nil end
+    end
+
+    local trapTags = {} -- [instance] = billboard
+    local function IsPortalOrTrap(inst)
+        if not (inst:IsA("BasePart") or inst:IsA("Model")) then return nil end
+        local n = inst.Name:lower()
+        if n:find("pocket") or n:find("teleportbutton") then return nil end
+        if n:find("trap") then return "106 TRAP", Color3.fromRGB(255, 140, 40) end
+        if n:find("portal") or n:find("sludge") then return "106 PORTAL", Color3.fromRGB(170, 80, 255) end
+        return nil
+    end
+
+    local candidates = {}
+    local function Consider(inst)
+        if IsPortalOrTrap(inst) then candidates[inst] = true end
+    end
+    task.spawn(function()
+        for i, d in ipairs(Workspace:GetDescendants()) do
+            Consider(d)
+            if i % 4000 == 0 then task.wait() end
+        end
+    end)
+    local addConn = Workspace.DescendantAdded:Connect(Consider)
+    local remConn = Workspace.DescendantRemoving:Connect(function(d)
+        candidates[d] = nil
+        if trapTags[d] then trapTags[d]:Destroy() trapTags[d] = nil end
+    end)
+    tab:Add(function() addConn:Disconnect() remConn:Disconnect() end)
+
+    local espAcc = 0
+    local espConn = RunService.Heartbeat:Connect(function(dt)
+        espAcc = espAcc + dt
+        if espAcc < 0.1 then return end
+        espAcc = 0
+
+        -- 173 rings
+        local keep = {}
+        local me = LocalPlayer.Character
+        local myRoot = me and me:FindFirstChild("HumanoidRootPart")
+        if settings.Range173 then
+            local meOnFloor = OnFloor(me)
+            for _, m in ipairs(Workspace:GetChildren()) do
+                if m.Name == "SCP-173" and m ~= me then
+                    local root = m:FindFirstChild("HumanoidRootPart")
+                    if root then
+                        keep[m] = true
+                        local r = Ring(m, root)
+                        local d = myRoot and (myRoot.Position - root.Position).Magnitude or math.huge
+                        local inRange = d <= TELEPORT_RANGE
+                        local danger = inRange and meOnFloor
+                        local color = danger and Color3.fromRGB(255, 40, 40) or (inRange and Color3.fromRGB(255, 200, 60) or Color3.fromRGB(120, 200, 255))
+                        r.Sphere.Color3 = color
+                        r.Sphere.Transparency = danger and 0.75 or 0.9
+                        r.Text.TextColor3 = color
+                        r.Text.Text = string.format("173 · %dm%s", math.floor(d),
+                            danger and "  CAN KILL YOU" or (inRange and "  in range (you're off-floor)" or ""))
+                    end
+                end
+            end
+        end
+        for m in pairs(rings) do
+            if not keep[m] or not m.Parent then DropRing(m) end
+        end
+
+        -- 106 portals/traps
+        for inst in pairs(candidates) do
+            local want = settings.Esp106 and inst.Parent
+            if want and not trapTags[inst] then
+                local label, color = IsPortalOrTrap(inst)
+                local b = Instance.new("BillboardGui")
+                b.Adornee = inst
+                b.AlwaysOnTop = true
+                b.Size = UDim2.fromOffset(140, 26)
+                b.StudsOffset = Vector3.new(0, 3, 0)
+                b.Parent = espGui
+                local t = Instance.new("TextLabel")
+                t.BackgroundTransparency = 1
+                t.Size = UDim2.fromScale(1, 1)
+                t.Font = Enum.Font.GothamBold
+                t.TextSize = 14
+                t.TextColor3 = color
+                t.TextStrokeTransparency = 0.3
+                t.Text = label
+                t.Parent = b
+                local h = Instance.new("Highlight")
+                h.Adornee = inst
+                h.FillColor, h.OutlineColor = color, color
+                h.FillTransparency = 0.6
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.Parent = b
+                trapTags[inst] = b
+            elseif not want and trapTags[inst] then
+                trapTags[inst]:Destroy()
+                trapTags[inst] = nil
+            end
+        end
+    end)
+    tab:Add(function() espConn:Disconnect() end)
+
+    ui.Toggle(section, "SCP-173 teleport range (red = it can teleport onto you)", settings, "Range173", 5, Save)
+    ui.Toggle(section, "SCP-106 portals and traps", settings, "Esp106", 6, Save)
+    ui.Label(section, "173's range is 40 studs in every direction, floors above and below included. Red = "
+        .. "you're in range and standing on floor it can land on. Yellow = in range but you're off the floor.",
+        7, {Faded = true, Height = 44})
+
+
     local combatPage = tab:AddTop("Combat", "Combat")
     local combatList = ui.ScrollPage(combatPage, "SCPGCombatList")
 
