@@ -17,6 +17,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local ANSWER_COLOR = Color3.fromRGB(120, 255, 160)
 local PICK_COLOR = Color3.fromRGB(255, 220, 90)
+local SOLVED_COLOR = Color3.fromRGB(150, 150, 160)
 
 return function(tab)
     local Dawn = tab.Dawn
@@ -24,7 +25,7 @@ return function(tab)
 
     local settings = Dawn.GameConfig.Section("TheUnaffiliated")
     local function Save() Dawn.GameConfig.Save() end
-    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true, AutoAnswer = false})
+    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true, AutoAnswer = false, SolvedMode = "Different colour"})
 
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "UnaffiliatedMain")
@@ -93,6 +94,68 @@ return function(tab)
         return b, t
     end
 
+    -- Solved puzzles -----------------------------------------------------------------------------
+    -- Asked from the server with PanelRemotes.GetSolvedAnswers (a plain request, no hooking),
+    -- kept up to date from PanelSolvedSub, and from anything auto answer submits.
+
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local solved = {} -- [id] = true
+    local solvedCount = 0
+
+    local function MarkFrom(value, depth)
+        depth = depth or 0
+        if depth > 3 then return end
+        if type(value) == "string" then
+            if not solved[value] then solved[value] = true solvedCount = solvedCount + 1 end
+        elseif type(value) == "table" then
+            for k, v in pairs(value) do
+                if type(k) == "string" and (v == true or type(v) == "number" or type(v) == "table" or type(v) == "string") then
+                    if not solved[k] then solved[k] = true solvedCount = solvedCount + 1 end
+                end
+                if type(v) == "string" or type(v) == "table" then MarkFrom(v, depth + 1) end
+            end
+        end
+    end
+
+    local function Preview(v)
+        if type(v) ~= "table" then return tostring(v) end
+        local parts, n = {}, 0
+        for k, x in pairs(v) do
+            n = n + 1
+            if n <= 6 then table.insert(parts, tostring(k) .. "=" .. tostring(x)) end
+        end
+        return "{" .. table.concat(parts, ", ") .. (n > 6 and (", … " .. n .. " total") or "") .. "}"
+    end
+
+    local function RefreshSolved()
+        local remotes = ReplicatedStorage:FindFirstChild("PanelRemotes")
+        local fn = remotes and remotes:FindFirstChild("GetSolvedAnswers")
+        if not fn then return end
+        local ok, result = pcall(fn.InvokeServer, fn)
+        if ok then
+            MarkFrom(result)
+            log("Event", "Solved list: " .. Preview(result) .. "  (" .. solvedCount .. " marked)")
+        else
+            log("Warning", "GetSolvedAnswers failed: " .. tostring(result))
+        end
+    end
+    task.spawn(RefreshSolved)
+
+    local sub = ReplicatedStorage:FindFirstChild("PanelSolvedSub")
+    if sub then
+        local c = sub.OnClientEvent:Connect(function(...)
+            local args = {...}
+            for _, a in ipairs(args) do MarkFrom(a) end
+            log("Event", "PanelSolvedSub: " .. Preview(args))
+        end)
+        tab:Add(function() c:Disconnect() end)
+    end
+
+    local function IsSolved(frame)
+        local id = frame:GetAttribute("id")
+        return id ~= nil and solved[tostring(id)] == true
+    end
+
     -- Click to reveal ---------------------------------------------------------------------------
 
     local picking = false
@@ -158,12 +221,17 @@ return function(tab)
             local root = c and c:FindFirstChild("HumanoidRootPart")
             local origin = root and root.Position or Workspace.CurrentCamera.CFrame.Position
             for frame, part in pairs(panels) do
-                if not revealed[frame] and part.Parent and (part.Position - origin).Magnitude <= settings.Range then
+                local done = IsSolved(frame)
+                local hide = done and settings.SolvedMode == "Hide"
+                if not hide and not revealed[frame] and part.Parent and (part.Position - origin).Magnitude <= settings.Range then
                     keep[frame] = true
                     local tag = rangeTags[frame]
+                    if settings.SolvedMode == "Show normally" then done = false end
+                    local color = done and SOLVED_COLOR or ANSWER_COLOR
+                    if tag and tag.Done ~= done then tag.B:Destroy() tag = nil end
                     if not tag then
-                        local b, t = Billboard(part, ANSWER_COLOR)
-                        tag = {B = b, T = t}
+                        local b, t = Billboard(part, color)
+                        tag = {B = b, T = t, Done = done}
                         rangeTags[frame] = tag
                     end
                     local answer, question = Info(frame)
@@ -199,6 +267,8 @@ return function(tab)
         task.defer(function()
             box.Text = answer
             box:ReleaseFocus(true)
+            local id = frame:GetAttribute("id")
+            if id and not solved[tostring(id)] then solved[tostring(id)] = true solvedCount = solvedCount + 1 end
             log("Event", "Auto-answered " .. tostring(frame:GetAttribute("id")) .. ": " .. answer)
         end)
     end)
@@ -226,5 +296,8 @@ return function(tab)
     ui.Toggle(range, "Show answers on every puzzle in range", settings, "RangeEsp", 1, Save)
     ui.Slider(range, "Range (studs)", settings, "Range", 2, {Min = 5, Max = 300}, Save)
     ui.Toggle(range, "Show the question too", settings, "ShowQuestion", 3, Save)
-    ui.Label(range, "Reads the answer stored on each panel; nothing is sent or hooked.", 4, {Faded = true, Height = 20})
+    ui.Choice(range, "Already solved puzzles", settings, "SolvedMode", 5, {"Different colour", "Hide", "Show normally"}, Save)
+    ui.Button(range, "Refresh solved list", 6, function() task.spawn(RefreshSolved) end)
+    ui.Label(range, "Solved ones are grey with 'Different colour'. The solved list is asked from the server "
+        .. "when the tab loads.", 7, {Faded = true, Height = 30})
 end
