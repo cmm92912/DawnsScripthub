@@ -55,6 +55,9 @@ return function(Dawn, page)
     if type(settings.RecordLength) ~= "number" then settings.RecordLength = 3 end
     if type(settings.RecordCountdown) ~= "number" then settings.RecordCountdown = 1 end
     if settings.WatchWorkspace == nil then settings.WatchWorkspace = false end
+    if settings.OutgoingMode ~= "Off" and settings.OutgoingMode ~= "Safe" and settings.OutgoingMode ~= "Full" then
+        settings.OutgoingMode = "Safe"
+    end
 
     local function Save()
         Dawn.GameConfig.Save()
@@ -248,6 +251,10 @@ return function(Dawn, page)
         {Min = 0, Max = 10, Step = 0.5, TypeMax = 60, Suffix = "s"}, Save)
     ui.Toggle(recordSection, "Also watch values in the whole workspace (can be slow in big games)",
         settings, "WatchWorkspace", 4, Save)
+    ui.Choice(recordSection, "Outgoing remotes", settings, "OutgoingMode", 6, {"Safe", "Full", "Off"}, Save)
+    ui.Label(recordSection, "Safe: only remotes are touched, everything else passes straight through (for games "
+        .. "that bait hooks with fake calls like workspace:FireServer()). Off: no hook at all, for games that "
+        .. "still kick; use 'Save client code' to see what they send instead.", 7, {Faded = true, Height = 58})
 
     local recordStatus = ui.Label(recordSection, "", 10, {Faded = true, Height = 34})
 
@@ -288,6 +295,7 @@ return function(Dawn, page)
                 Duration = settings.RecordLength,
                 ValueRoots = Collect("ValueRoots", valueRoots),
                 AddRemoveRoots = Collect("AddRemoveRoots", {Workspace}),
+                Outgoing = settings.OutgoingMode,
                 OnStatus = function(message)
                     recordStatus.Text = message
                 end
@@ -295,7 +303,7 @@ return function(Dawn, page)
 
             Deliver(recordStatus, path, count, text, "events")
 
-            if not hooked then
+            if not hooked and settings.OutgoingMode ~= "Off" then
                 recordStatus.Text = recordStatus.Text .. " (outgoing remotes weren't recorded: your executor can't hook)"
             end
         end)
@@ -308,6 +316,58 @@ return function(Dawn, page)
     end, 180)
 
     recordButton:GetInstance().Name = "Record"
+
+    -- Client code: decompiles every script the client can see, so remotes, checks and
+    -- anti-cheats can be read without hooking anything.
+    local codeStatus = ui.Label(recordSection, "", 12, {Faded = true, Height = 34})
+    ui.Button(recordSection, "Save client code (all local scripts + modules)", 11, function()
+        if busy then return end
+        if type(decompile) ~= "function" then
+            codeStatus.Text = "Your executor has no decompile."
+            return
+        end
+        busy = true
+        task.spawn(function()
+            local out, seen, count = {}, {}, 0
+            local skip = {PlayerModule = true, RbxCharacterSounds = true, PlayerScriptsLoader = true,
+                ChatScript = true, BubbleChat = true, Animate = true}
+            local function add(root)
+                if not root then return end
+                for _, s in ipairs(root:GetDescendants()) do
+                    if (s:IsA("LocalScript") or s:IsA("ModuleScript")) and not seen[s] then
+                        local top = s
+                        local skipped = false
+                        while top and top ~= root do
+                            if skip[top.Name] then skipped = true break end
+                            top = top.Parent
+                        end
+                        if not skipped then
+                            seen[s] = true
+                            local ok, src = pcall(decompile, s)
+                            out[#out + 1] = ("-- ==== %s [%s] ====\n%s\n"):format(s:GetFullName(), s.ClassName,
+                                ok and src or ("-- failed: " .. tostring(src)))
+                            count = count + 1
+                            if count % 10 == 0 then
+                                codeStatus.Text = "Decompiling... " .. count
+                                task.wait()
+                            end
+                        end
+                    end
+                end
+            end
+            local lp = Players.LocalPlayer
+            add(lp:FindFirstChild("PlayerScripts"))
+            add(lp:FindFirstChildOfClass("PlayerGui"))
+            add(lp:FindFirstChildOfClass("Backpack"))
+            add(lp.Character)
+            add(ReplicatedStorage)
+            add(game:GetService("ReplicatedFirst"))
+            local path = Dawn.Storage.WriteText("Dumps/" .. Label():gsub("Dump$", "") .. " Client Code "
+                .. os.date("%Y-%m-%d %H-%M-%S") .. ".txt", table.concat(out, "\n"))
+            codeStatus.Text = "Saved " .. count .. " scripts to " .. tostring(path)
+            busy = false
+        end)
+    end, 280)
 
     -- Shows which game tabs are adding extras.
     function api.Refresh()

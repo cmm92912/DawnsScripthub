@@ -205,11 +205,18 @@ return function(Dawn, options)
     local oldNamecall = nil
     local hooked = false
 
-    if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+    local mode = options.Outgoing or "Safe"
+    local REMOTE_CLASSES = {RemoteEvent = true, RemoteFunction = true, UnreliableRemoteEvent = true}
+
+    if mode ~= "Off" and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
         local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
 
         local ok = pcall(function()
             oldNamecall = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+                -- Safe mode: anything that isn't a remote goes straight through untouched.
+                if mode == "Safe" and (typeof(self) ~= "Instance" or not REMOTE_CLASSES[self.ClassName]) then
+                    return oldNamecall(self, ...)
+                end
                 if recording and not (type(checkcaller) == "function" and checkcaller()) then
                     local method = getnamecallmethod()
 
@@ -278,7 +285,8 @@ return function(Dawn, options)
         "PlaceId: " .. tostring(game.PlaceId),
         "Length: " .. duration .. "s",
         "Watching " .. watched .. " objects",
-        "Outgoing remotes: " .. (hooked and "recorded" or "NOT recorded (your executor has no hookmetamethod)"),
+        "Outgoing remotes: " .. (hooked and ("recorded (" .. mode .. " mode)")
+            or (mode == "Off" and "off (hook disabled)" or "NOT recorded (your executor has no hookmetamethod)")),
         ""
     }
 
