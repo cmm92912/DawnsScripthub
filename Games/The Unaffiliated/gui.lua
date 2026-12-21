@@ -172,9 +172,22 @@ return function(tab)
         tab:Add(function() c:Disconnect() end)
     end
 
+    -- The game marks solved panels on the panel itself (it fills the box in / locks it), so
+    -- that's checked too: box text already equals an accepted answer, or the box is locked.
     local function IsSolved(frame)
         local id = frame:GetAttribute("id")
-        return id ~= nil and solved[tostring(id)] == true
+        if id ~= nil and solved[tostring(id)] then return true end
+        local box = frame:FindFirstChildWhichIsA("TextBox", true)
+        if box then
+            if box.TextEditable == false then return true end
+            local t = box.Text:lower()
+            if t ~= "" then
+                local a = tostring(frame:GetAttribute("awnser") or ""):lower()
+                local a2 = tostring(frame:GetAttribute("awnser2") or ""):lower()
+                if t == a or (a2 ~= "" and t == a2) then return true end
+            end
+        end
+        return false
     end
 
     -- Click to reveal ---------------------------------------------------------------------------
