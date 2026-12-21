@@ -57,6 +57,14 @@ return {
         GameIds = {2277167693}
     },
 
+    {
+        Id = "Crawlers",
+        Name = "Crawlers",
+        Script = "Games/Crawlers/main.lua",
+        PlaceIds = {95651261712519},
+        GameIds = {10773167150}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
