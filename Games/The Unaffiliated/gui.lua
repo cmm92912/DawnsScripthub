@@ -25,7 +25,7 @@ return function(tab)
 
     local settings = Dawn.GameConfig.Section("TheUnaffiliated")
     local function Save() Dawn.GameConfig.Save() end
-    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true, AutoAnswer = false, AuraRange = 15, AuraDelay = 0.6, SolvedMode = "Different colour"})
+    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true, AutoAnswer = false, PreferSecond = true, AuraRange = 15, AuraDelay = 0.6, SolvedMode = "Different colour"})
 
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "UnaffiliatedMain")
@@ -95,7 +95,7 @@ return function(tab)
     end
 
     -- Solved puzzles -----------------------------------------------------------------------------
-    -- Asked from the server with PanelRemotes.GetSolvedAnswers (a plain request, no hooking),
+    -- Asked from the server with LoadPlayerDataTable (the request the game makes on join),
     -- kept up to date from PanelSolvedSub, and from anything auto answer submits.
 
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -148,16 +148,25 @@ return function(tab)
     end
 
     local function RefreshSolved()
-        local remotes = ReplicatedStorage:FindFirstChild("PanelRemotes")
-        local fn = remotes and remotes:FindFirstChild("GetSolvedAnswers")
+        -- Same request the game makes when you join: {[panelId] = 0 unsolved / 1 solved / 2 second answer}.
+        local fn = ReplicatedStorage:FindFirstChild("LoadPlayerDataTable")
         if not fn then return end
         local ok, result = pcall(fn.InvokeServer, fn)
         lastSolvedRaw = result
-        if ok then
-            MarkFrom(result)
+        if ok and type(result) == "table" then
+            for id, status in pairs(result) do
+                local n = status == true and 1 or tonumber(status) or 0
+                if n >= 1 and not solved[tostring(id)] then
+                    solved[tostring(id)] = true
+                    solvedCount = solvedCount + 1
+                elseif n == 0 and solved[tostring(id)] then
+                    solved[tostring(id)] = nil
+                    solvedCount = solvedCount - 1
+                end
+            end
             log("Event", "Solved list: " .. Preview(result) .. "  (" .. solvedCount .. " marked)")
         else
-            log("Warning", "GetSolvedAnswers failed: " .. tostring(result))
+            log("Warning", "LoadPlayerDataTable failed: " .. tostring(result))
         end
     end
     task.spawn(RefreshSolved)
@@ -279,28 +288,22 @@ return function(tab)
     end)
     tab:Add(function() loop:Disconnect() end)
 
-    -- Submitting without taking your keyboard: type the answer into the box and run the game's
-    -- own "pressed Enter" handler (its FocusLost connection) directly, so the box never takes focus
-    -- and you keep walking. Falls back to focusing the box if the executor has no getconnections.
-    local function Submit(box, answer)
+    -- Submitting: the game checks a panel's answer every time its box's Text changes
+    -- (LingloxScript setupTextboxLogic), so just setting Text solves it: no focus, no keyboard.
+    -- Panels tagged SubmitOnReturn only check on Enter, so their Enter handler is run directly.
+    local function Submit(box, frame, answer)
         box.Text = answer
-        if type(getconnections) == "function" then
-            local ran = 0
+        if frame:HasTag("SubmitOnReturn") and type(getconnections) == "function" then
             for _, conn in ipairs(getconnections(box.FocusLost)) do
-                local fn = conn.Function
-                if fn then
-                    task.spawn(pcall, fn, true, nil)
-                    ran = ran + 1
-                end
+                if conn.Function then pcall(conn.Function, true) end
             end
-            if ran > 0 then return true end
         end
-        pcall(function()
-            box:CaptureFocus()
-            box.Text = answer
-            box:ReleaseFocus(true)
-        end)
-        return false
+    end
+
+    local function AnswerFor(frame)
+        local a2 = frame:GetAttribute("awnser2")
+        if settings.PreferSecond and a2 and tostring(a2) ~= "" then return tostring(a2) end
+        return tostring(frame:GetAttribute("awnser") or "")
     end
 
     -- Auto answer ---------------------------------------------------------------------------------
@@ -320,13 +323,14 @@ return function(tab)
         if not settings.AutoAnswer then return end
         local frame = PanelFrameOf(box)
         if not frame then return end
-        local answer = tostring(frame:GetAttribute("awnser") or "")
-        if answer == "" then return end
+        local answer = AnswerFor(frame)
+        if answer == "" or not box.TextEditable then return end
         do
-            -- Let go of the keyboard straight away so movement isn't interrupted, then submit.
-            box:ReleaseFocus(false)
-            task.defer(function() if box:IsFocused() then box:ReleaseFocus(false) end end)
-            Submit(box, answer)
+            -- Hand the keyboard straight back, then fill the answer in (that's what solves it).
+            task.defer(function()
+                if box:IsFocused() then box:ReleaseFocus(false) end
+                Submit(box, frame, answer)
+            end)
             local id = frame:GetAttribute("id")
             if id and not solved[tostring(id)] then solved[tostring(id)] = true solvedCount = solvedCount + 1 end
             log("Event", "Auto-answered " .. tostring(frame:GetAttribute("id")) .. ": " .. answer)
@@ -367,8 +371,8 @@ return function(tab)
                     local box = best and BoxOf(best)
                     if box then
                         tried[best] = os.clock()
-                        local answer = tostring(best:GetAttribute("awnser") or "")
-                        Submit(box, answer)
+                        local answer = AnswerFor(best)
+                        if box.TextEditable then Submit(box, best, answer) end
                         local id = best:GetAttribute("id")
                         log("Event", "Aura solved " .. tostring(id) .. ": " .. answer)
                         if id and not solved[tostring(id)] then solved[tostring(id)] = true solvedCount = solvedCount + 1 end
@@ -394,8 +398,9 @@ return function(tab)
 
     local auto = ui.Section(list, "Auto answer", 2, "Unaffiliated.Auto", true)
     ui.Toggle(auto, "Answer instantly when I click a puzzle's input", settings, "AutoAnswer", 1, Save)
-    ui.Label(auto, "Types the stored answer and submits it like pressing Enter, so it goes through the "
-        .. "game's normal check. Puzzles you can't access yet (prereq) still get refused by the game.",
+    ui.Toggle(auto, "Use the second answer when a puzzle has one (counts as the better solve)", settings, "PreferSecond", 3, Save)
+    ui.Label(auto, "Fills in the stored answer; the game checks answers as you type, so that's all it takes. "
+        .. "Careful: clicking a puzzle that's ALREADY solved un-solves it (that's the game's own feature).",
         2, {Faded = true, Height = 44})
 
     local auraSection = ui.Section(list, "Solve aura", 3, "Unaffiliated.Aura", false)
