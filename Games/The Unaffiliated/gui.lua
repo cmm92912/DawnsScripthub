@@ -279,9 +279,33 @@ return function(tab)
     end)
     tab:Add(function() loop:Disconnect() end)
 
+    -- Submitting without taking your keyboard: type the answer into the box and run the game's
+    -- own "pressed Enter" handler (its FocusLost connection) directly, so the box never takes focus
+    -- and you keep walking. Falls back to focusing the box if the executor has no getconnections.
+    local function Submit(box, answer)
+        box.Text = answer
+        if type(getconnections) == "function" then
+            local ran = 0
+            for _, conn in ipairs(getconnections(box.FocusLost)) do
+                local fn = conn.Function
+                if fn then
+                    task.spawn(pcall, fn, true, nil)
+                    ran = ran + 1
+                end
+            end
+            if ran > 0 then return true end
+        end
+        pcall(function()
+            box:CaptureFocus()
+            box.Text = answer
+            box:ReleaseFocus(true)
+        end)
+        return false
+    end
+
     -- Auto answer ---------------------------------------------------------------------------------
     -- When you click into a panel's text box, fill in the answer and submit it the same way
-    -- pressing Enter does (ReleaseFocus(true) fires the game's own FocusLost(enterPressed)).
+    -- pressing Enter does, through Submit() below, after handing the keyboard straight back.
 
     local function PanelFrameOf(box)
         local node = box.Parent
@@ -298,13 +322,15 @@ return function(tab)
         if not frame then return end
         local answer = tostring(frame:GetAttribute("awnser") or "")
         if answer == "" then return end
-        task.defer(function()
-            box.Text = answer
-            box:ReleaseFocus(true)
+        do
+            -- Let go of the keyboard straight away so movement isn't interrupted, then submit.
+            box:ReleaseFocus(false)
+            task.defer(function() if box:IsFocused() then box:ReleaseFocus(false) end end)
+            Submit(box, answer)
             local id = frame:GetAttribute("id")
             if id and not solved[tostring(id)] then solved[tostring(id)] = true solvedCount = solvedCount + 1 end
             log("Event", "Auto-answered " .. tostring(frame:GetAttribute("id")) .. ": " .. answer)
-        end)
+        end
     end)
     tab:Add(function() focusConn:Disconnect() end)
 
@@ -342,11 +368,7 @@ return function(tab)
                     if box then
                         tried[best] = os.clock()
                         local answer = tostring(best:GetAttribute("awnser") or "")
-                        pcall(function()
-                            box:CaptureFocus()
-                            box.Text = answer
-                            box:ReleaseFocus(true)
-                        end)
+                        Submit(box, answer)
                         local id = best:GetAttribute("id")
                         log("Event", "Aura solved " .. tostring(id) .. ": " .. answer)
                         if id and not solved[tostring(id)] then solved[tostring(id)] = true solvedCount = solvedCount + 1 end
@@ -396,7 +418,7 @@ return function(tab)
         auraStatus.Text = "Solve aura is ON. Press again to stop."
     end)
     ui.Slider(auraSection, "Aura range (studs)", settings, "AuraRange", 2, {Min = 5, Max = 40}, Save)
-    ui.Slider(auraSection, "Seconds between solves", settings, "AuraDelay", 3, {Min = 0.2, Max = 5, Step = 0.1}, Save)
+    ui.Slider(auraSection, "Seconds between solves", settings, "AuraDelay", 3, {Min = 0.1, Max = 5, Step = 0.1}, Save)
     auraStatus = ui.Label(auraSection, "Solve aura is off. It always starts off when the tab loads.", 4, {Faded = true, Height = 44})
 
     local range = ui.Section(list, "Range Answer ESP", 4, "Unaffiliated.Range", true)
