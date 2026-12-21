@@ -19,7 +19,7 @@ local BuildTab = Dawn.Fetch("Games/The Unaffiliated/gui.lua")
 
 Dawn.AddGame({
     Id = "TheUnaffiliated", -- must match the Id in Universal/gamelist.lua
-    Name = "The Unaffiliated",
+    Name = "Linglox",
     Build = BuildTab
 })
 

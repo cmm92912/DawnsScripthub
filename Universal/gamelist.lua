@@ -75,7 +75,7 @@ return {
 
     {
         Id = "TheUnaffiliated",
-        Name = "The Unaffiliated",
+        Name = "Linglox",
         Script = "Games/The Unaffiliated/main.lua",
         PlaceIds = {18961595456},
         GameIds = {6301368885}
