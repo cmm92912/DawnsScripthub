@@ -32,6 +32,22 @@ return function(tab)
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "EveryJumpMain")
     local function log(kind, msg) pcall(Dawn.Log, kind, "[Every Jump] " .. msg) end
+    log("Event", "Every Jump tab v3 loaded (walking autopilot)")
+
+    -- Runs fn, and logs its error once per distinct message instead of hiding it.
+    local seenErrors = {}
+    local function Try(name, fn, ...)
+        local ok, err = pcall(fn, ...)
+        if not ok then
+            local key = name .. tostring(err)
+            if not seenErrors[key] then
+                seenErrors[key] = true
+                log("Error", name .. ": " .. tostring(err))
+            end
+        end
+        return ok
+    end
+    local debug = {edge = "off", auto = "off"}
 
     -- Game state ---------------------------------------------------------------------------
 
@@ -260,10 +276,16 @@ return function(tab)
     -- Edge jump: jumps when the floor in front of you ends, while you steer.
     local function EdgeJump()
         local c, hum, root = Parts()
-        if not (hum and root) or not OnGround(hum) then return end
+        if not (hum and root) then debug.edge = "no character" return end
+        if not OnGround(hum) then debug.edge = "in the air" return end
         local move = hum.MoveDirection
-        if move.Magnitude < 0.1 then return end
-        if not GroundBelow(c, root.Position + move.Unit * 1.6, 5) then Jump(hum) end
+        if move.Magnitude < 0.1 then debug.edge = "standing still" return end
+        if not GroundBelow(c, root.Position + move.Unit * 1.6, 5) then
+            debug.edge = "edge -> jump"
+            Jump(hum)
+        else
+            debug.edge = "floor ahead"
+        end
     end
 
     -- Autopilot -----------------------------------------------------------------------------
@@ -367,21 +389,22 @@ return function(tab)
         thinkAcc = thinkAcc + dt
         if thinkAcc >= 0.05 then
             thinkAcc = 0
-            pcall(AutopilotThink)
+            Try("Autopilot", AutopilotThink)
         end
         local _, hum = Parts()
         if hum then hum:Move(walkDir, false) end
+        debug.auto = string.format("%s · route %d pts · move (%.1f, %.1f)", status, #route, walkDir.X, walkDir.Z)
     end)
     tab:Add(function() pcall(RunService.UnbindFromRenderStep, RunService, "DawnsEveryJumpAutopilot") end)
     -- Loop ------------------------------------------------------------------------------------
 
     local acc = 0
     local conn = RunService.Heartbeat:Connect(function(dt)
-        if settings.EdgeJump and not settings.Autopilot then pcall(EdgeJump) end
+        if settings.EdgeJump and not settings.Autopilot then Try("Edge jump", EdgeJump) end
         acc = acc + dt
         if acc >= 0.1 then
             acc = 0
-            pcall(UpdatePreview)
+            Try("Preview", UpdatePreview)
         end
     end)
     tab:Add(function() conn:Disconnect() end)
@@ -404,4 +427,14 @@ return function(tab)
     ui.Label(jump, "Walks at your normal speed. Falling behind: it jumps straight to farther blocks to "
         .. "catch up. Too far ahead: it waits on the newest piece until the next one spawns. "
         .. "Starts once your run has.", 3, {Faded = true, Height = 58})
+    local debugLabel = ui.Label(jump, "", 4, {Faded = true, Height = 60})
+    task.spawn(function()
+        while debugLabel and debugLabel.Parent do
+            local c = Char()
+            debugLabel.Text = string.format("Edge: %s\nAuto: %s\nRun started: %s · beat %s",
+                settings.EdgeJump and debug.edge or "off", settings.Autopilot and debug.auto or "off",
+                tostring(RunStarted()), tostring(CurrentBeat()))
+            task.wait(0.3)
+        end
+    end)
 end
