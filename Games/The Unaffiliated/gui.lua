@@ -24,7 +24,7 @@ return function(tab)
 
     local settings = Dawn.GameConfig.Section("TheUnaffiliated")
     local function Save() Dawn.GameConfig.Save() end
-    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true})
+    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true, AutoAnswer = false})
 
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "UnaffiliatedMain")
@@ -177,6 +177,33 @@ return function(tab)
     end)
     tab:Add(function() loop:Disconnect() end)
 
+    -- Auto answer ---------------------------------------------------------------------------------
+    -- When you click into a panel's text box, fill in the answer and submit it the same way
+    -- pressing Enter does (ReleaseFocus(true) fires the game's own FocusLost(enterPressed)).
+
+    local function PanelFrameOf(box)
+        local node = box.Parent
+        for _ = 1, 4 do
+            if not node then return nil end
+            if node:IsA("Frame") and node:GetAttribute("awnser") ~= nil then return node end
+            node = node.Parent
+        end
+    end
+
+    local focusConn = UserInputService.TextBoxFocused:Connect(function(box)
+        if not settings.AutoAnswer then return end
+        local frame = PanelFrameOf(box)
+        if not frame then return end
+        local answer = tostring(frame:GetAttribute("awnser") or "")
+        if answer == "" then return end
+        task.defer(function()
+            box.Text = answer
+            box:ReleaseFocus(true)
+            log("Event", "Auto-answered " .. tostring(frame:GetAttribute("id")) .. ": " .. answer)
+        end)
+    end)
+    tab:Add(function() focusConn:Disconnect() end)
+
     -- UI ----------------------------------------------------------------------------------------
 
     local answers = ui.Section(list, "Answers", 1, "Unaffiliated.Answers", true)
@@ -189,7 +216,13 @@ return function(tab)
     end)
     pickStatus = ui.Label(answers, "", 3, {Faded = true, Height = 34})
 
-    local range = ui.Section(list, "Range Answer ESP", 2, "Unaffiliated.Range", true)
+    local auto = ui.Section(list, "Auto answer", 2, "Unaffiliated.Auto", true)
+    ui.Toggle(auto, "Answer instantly when I click a puzzle's input", settings, "AutoAnswer", 1, Save)
+    ui.Label(auto, "Types the stored answer and submits it like pressing Enter, so it goes through the "
+        .. "game's normal check. Puzzles you can't access yet (prereq) still get refused by the game.",
+        2, {Faded = true, Height = 44})
+
+    local range = ui.Section(list, "Range Answer ESP", 3, "Unaffiliated.Range", true)
     ui.Toggle(range, "Show answers on every puzzle in range", settings, "RangeEsp", 1, Save)
     ui.Slider(range, "Range (studs)", settings, "Range", 2, {Min = 5, Max = 300}, Save)
     ui.Toggle(range, "Show the question too", settings, "ShowQuestion", 3, Save)
