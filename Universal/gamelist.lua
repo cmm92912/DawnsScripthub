@@ -65,6 +65,14 @@ return {
         GameIds = {10773167150}
     },
 
+    {
+        Id = "EveryJump",
+        Name = "Every Jump",
+        Script = "Games/Every Jump/main.lua",
+        PlaceIds = {73287158997743},
+        GameIds = {9856360661}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
