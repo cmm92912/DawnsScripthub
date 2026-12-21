@@ -25,7 +25,7 @@ return function(tab)
 
     local settings = Dawn.GameConfig.Section("TheUnaffiliated")
     local function Save() Dawn.GameConfig.Save() end
-    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true, AutoAnswer = false, SolvedMode = "Different colour"})
+    ui.Defaults(settings, {RangeEsp = false, Range = 40, ShowQuestion = true, AutoAnswer = false, AuraRange = 15, AuraDelay = 0.6, SolvedMode = "Different colour"})
 
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "UnaffiliatedMain")
@@ -127,11 +127,32 @@ return function(tab)
         return "{" .. table.concat(parts, ", ") .. (n > 6 and (", … " .. n .. " total") or "") .. "}"
     end
 
+    local lastSolvedRaw
+    local function Serialize(v, depth, out)
+        depth = depth or 0
+        out = out or {}
+        local pad = string.rep("  ", depth)
+        if type(v) ~= "table" then
+            table.insert(out, pad .. typeof(v) .. ": " .. tostring(v))
+            return out
+        end
+        for k, x in pairs(v) do
+            if type(x) == "table" and depth < 4 then
+                table.insert(out, pad .. tostring(k) .. " =")
+                Serialize(x, depth + 1, out)
+            else
+                table.insert(out, pad .. tostring(k) .. " = " .. typeof(x) .. ": " .. tostring(x))
+            end
+        end
+        return out
+    end
+
     local function RefreshSolved()
         local remotes = ReplicatedStorage:FindFirstChild("PanelRemotes")
         local fn = remotes and remotes:FindFirstChild("GetSolvedAnswers")
         if not fn then return end
         local ok, result = pcall(fn.InvokeServer, fn)
+        lastSolvedRaw = result
         if ok then
             MarkFrom(result)
             log("Event", "Solved list: " .. Preview(result) .. "  (" .. solvedCount .. " marked)")
@@ -274,6 +295,56 @@ return function(tab)
     end)
     tab:Add(function() focusConn:Disconnect() end)
 
+    -- Solve aura ----------------------------------------------------------------------------------
+    -- Same as auto answer, but for every unsolved puzzle in range: focus its box, type the
+    -- answer, submit like Enter. One at a time, spaced out, respecting each panel's cooldown.
+
+    local auraOn = false
+    local tried = {} -- [frame] = os.clock() of last attempt
+
+    local function BoxOf(frame)
+        return frame:FindFirstChildWhichIsA("TextBox", true)
+    end
+
+    task.spawn(function()
+        while true do
+            task.wait(0.2)
+            if not tab.Dawn or not holder.Parent then break end
+            if auraOn then
+                local c = LocalPlayer.Character
+                local root = c and c:FindFirstChild("HumanoidRootPart")
+                if root then
+                    local best, bestD
+                    for frame, part in pairs(panels) do
+                        if part.Parent and not IsSolved(frame) and frame:GetAttribute("prereq") == nil then
+                            local d = (part.Position - root.Position).Magnitude
+                            local cool = (tonumber(frame:GetAttribute("cooldown")) or 0) + 2
+                            if d <= settings.AuraRange and (not tried[frame] or os.clock() - tried[frame] > cool)
+                                and (not bestD or d < bestD) then
+                                best, bestD = frame, d
+                            end
+                        end
+                    end
+                    local box = best and BoxOf(best)
+                    if box then
+                        tried[best] = os.clock()
+                        local answer = tostring(best:GetAttribute("awnser") or "")
+                        pcall(function()
+                            box:CaptureFocus()
+                            box.Text = answer
+                            box:ReleaseFocus(true)
+                        end)
+                        local id = best:GetAttribute("id")
+                        log("Event", "Aura solved " .. tostring(id) .. ": " .. answer)
+                        if id and not solved[tostring(id)] then solved[tostring(id)] = true solvedCount = solvedCount + 1 end
+                        task.wait(settings.AuraDelay)
+                    end
+                end
+            end
+        end
+    end)
+    tab:Add(function() auraOn = false end)
+
     -- UI ----------------------------------------------------------------------------------------
 
     local answers = ui.Section(list, "Answers", 1, "Unaffiliated.Answers", true)
@@ -292,12 +363,43 @@ return function(tab)
         .. "game's normal check. Puzzles you can't access yet (prereq) still get refused by the game.",
         2, {Faded = true, Height = 44})
 
-    local range = ui.Section(list, "Range Answer ESP", 3, "Unaffiliated.Range", true)
+    local auraSection = ui.Section(list, "Solve aura", 3, "Unaffiliated.Aura", false)
+    local auraStatus
+    local confirmUntil = 0
+    ui.Button(auraSection, "Start / stop solve aura", 1, function()
+        if auraOn then
+            auraOn = false
+            auraStatus.Text = "Solve aura is off."
+            return
+        end
+        if os.clock() > confirmUntil then
+            confirmUntil = os.clock() + 5
+            auraStatus.Text = "This answers every puzzle around you automatically, which is obvious to anyone "
+                .. "watching your solve count. Press again within 5s to turn it on."
+            return
+        end
+        confirmUntil = 0
+        auraOn = true
+        auraStatus.Text = "Solve aura is ON. Press again to stop."
+    end)
+    ui.Slider(auraSection, "Aura range (studs)", settings, "AuraRange", 2, {Min = 5, Max = 40}, Save)
+    ui.Slider(auraSection, "Seconds between solves", settings, "AuraDelay", 3, {Min = 0.2, Max = 5, Step = 0.1}, Save)
+    auraStatus = ui.Label(auraSection, "Solve aura is off. It always starts off when the tab loads.", 4, {Faded = true, Height = 44})
+
+    local range = ui.Section(list, "Range Answer ESP", 4, "Unaffiliated.Range", true)
     ui.Toggle(range, "Show answers on every puzzle in range", settings, "RangeEsp", 1, Save)
     ui.Slider(range, "Range (studs)", settings, "Range", 2, {Min = 5, Max = 300}, Save)
     ui.Toggle(range, "Show the question too", settings, "ShowQuestion", 3, Save)
     ui.Choice(range, "Already solved puzzles", settings, "SolvedMode", 5, {"Different colour", "Hide", "Show normally"}, Save)
     ui.Button(range, "Refresh solved list", 6, function() task.spawn(RefreshSolved) end)
+    ui.Button(range, "Save solved list to a file (for Claude)", 8, function()
+        task.spawn(function()
+            RefreshSolved()
+            local path = Dawn.Storage.WriteText("Dumps/Linglox Solved List " .. os.date("%Y-%m-%d %H-%M-%S") .. ".txt",
+                table.concat(Serialize(lastSolvedRaw), "\n"))
+            log("Event", "Saved solved list to " .. tostring(path))
+        end)
+    end)
     ui.Label(range, "Solved ones are grey with 'Different colour'. The solved list is asked from the server "
         .. "when the tab loads.", 7, {Faded = true, Height = 30})
 end
