@@ -1,8 +1,11 @@
 -- Dawn's Scriptbase
 -- Universal/esp.lua
--- Universal > ESP. Seven types, each its own module (so each has a switch,
--- keybind and Toggle/Hold): Chams, Skeleton, Box, Name, Distance, Health, Tracers.
--- Below them, a collapsible "ESP settings" section.
+-- Universal > ESP. Three collapsible sections:
+--   ESP: seven player types, each its own module (switch, keybind, Toggle/Hold):
+--     Chams, Skeleton, Box, Name, Distance, Health, Tracers.
+--   ESP settings.
+--   Part ESP: Teleport, Ghost (walk-through), Barrier (invisible walls), Killbrick,
+--     drawn with our own adornments (no Highlight limit).
 --
 -- Saved in Settings.json (all games): team check, NPCs, show yourself,
 -- distance limit, per-type colors.
@@ -622,6 +625,408 @@ return function(GUI, GuiData, page, Options)
         })
     end
 
+    -- Part ESP ------------------------------------------------------------------------------
+    -- Finds parts by what they do, not by who they are:
+    --   Teleport:  parts with a touch handler whose name/parent suggests teleporting
+    --              (teleport, tp, portal, warp, destination...), or that carry a Destination/Target value.
+    --   Ghost:     visible parts you can walk through (CanCollide off, not see-through).
+    --   Barrier:   invisible parts that still block you (CanCollide on, fully see-through).
+    --   Killbrick: parts with a touch handler named like kill/lava/death/acid/damage.
+    -- Drawn with our own adornments (outline boxes or filled boxes), which have no limit,
+    -- instead of Highlights (Roblox caps those at ~31). Chams stay available as an option.
+
+    local PART_TYPES = {
+        {Id = "Teleport", Name = "Teleport ESP", Color = "33D6FF"},
+        {Id = "Ghost", Name = "Ghost ESP (walk-through)", Color = "C58CFF"},
+        {Id = "Barrier", Name = "Barrier ESP (invisible walls)", Color = "FFFFFF"},
+        {Id = "Kill", Name = "Killbrick ESP", Color = "FF3B3B"},
+    }
+
+    local TELEPORT_WORDS = {"teleport", "tele", "tp", "portal", "warp", "destination", "goto", "travel"}
+    local KILL_WORDS = {"kill", "lava", "death", "deadly", "acid", "damage", "hurt", "die", "spike", "laser", "poison", "void"}
+    local TELEPORT_VALUES = {"Destination", "Target", "TeleportTo", "TeleportPart", "Teleport", "Location", "Goal"}
+
+    local partSettings = settings.Parts
+    if type(partSettings) ~= "table" then partSettings = {} settings.Parts = partSettings end
+    if partSettings.Draw ~= "Fill" and partSettings.Draw ~= "Chams" then partSettings.Draw = "Outline" end
+    if type(partSettings.Range) ~= "number" then partSettings.Range = 400 end
+    if type(partSettings.MaxPer) ~= "number" then partSettings.MaxPer = 150 end
+    if partSettings.Labels == nil then partSettings.Labels = false end
+    if type(partSettings.Colors) ~= "table" then partSettings.Colors = {} end
+
+    local function PartColor(info)
+        return FromHex(partSettings.Colors[info.Id] or info.Color, info.Color)
+    end
+
+    local function NameHas(name, words)
+        name = string.lower(name)
+        for _, w in ipairs(words) do
+            if w == "tp" or w == "die" then
+                -- short words: only as their own word (tp, tp1, TP_Part), not inside others
+                if name == w or name:match("^" .. w .. "[%d_%s%-]") or name:match("[%s_%-]" .. w .. "$")
+                    or name:match("[%s_%-]" .. w .. "[%d_%s%-]") then return true end
+            elseif string.find(name, w, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function InCharacter(part)
+        local model = part:FindFirstAncestorOfClass("Model")
+        while model do
+            if model:FindFirstChildOfClass("Humanoid") then return true end
+            model = model.Parent and model.Parent:FindFirstAncestorOfClass("Model")
+        end
+        return part:FindFirstAncestorOfClass("Accessory") ~= nil or part:FindFirstAncestorOfClass("Tool") ~= nil
+    end
+
+    local function Touchy(part)
+        return part:FindFirstChildOfClass("TouchTransmitter") ~= nil
+    end
+
+    -- Returns the set of type ids a part belongs to (or nil).
+    local function Classify(part)
+        if not part:IsA("BasePart") or part:IsA("Terrain") then return nil end
+        if part:IsDescendantOf(Workspace.CurrentCamera) or InCharacter(part) then return nil end
+
+        local result
+        local parentName = part.Parent and part.Parent.Name or ""
+        local touchy = Touchy(part)
+
+        local hasTpValue = false
+        for _, n in ipairs(TELEPORT_VALUES) do
+            local v = part:FindFirstChild(n)
+            if v and (v:IsA("ObjectValue") or v:IsA("CFrameValue") or v:IsA("Vector3Value")) then hasTpValue = true break end
+        end
+        if hasTpValue or (touchy and (NameHas(part.Name, TELEPORT_WORDS) or NameHas(parentName, TELEPORT_WORDS))) then
+            result = result or {}
+            result.Teleport = true
+        end
+
+        if (touchy or part.Name:lower():find("kill")) and (NameHas(part.Name, KILL_WORDS) or (touchy and NameHas(parentName, KILL_WORDS))) then
+            result = result or {}
+            result.Kill = true
+        end
+
+        local size = part.Size
+        local big = size.X * size.Y * size.Z >= 0.5
+        if big and not part.CanCollide and part.Transparency < 0.9 then
+            result = result or {}
+            result.Ghost = true
+        elseif big and part.CanCollide and part.Transparency >= 0.95 then
+            result = result or {}
+            result.Barrier = true
+        end
+
+        return result
+    end
+
+    local partOn = {}          -- [typeId] = true
+    local found = {}           -- [typeId] = {[part] = true}
+    for _, info in ipairs(PART_TYPES) do found[info.Id] = {} end
+    local drawn = {}           -- [typeId] = {[part] = {Adorn, Label}}
+    for _, info in ipairs(PART_TYPES) do drawn[info.Id] = {} end
+
+    local partGui, partConns, partLoop, rescanning = nil, {}, nil, false
+
+    local function Track(part)
+        local kinds = Classify(part)
+        for _, info in ipairs(PART_TYPES) do
+            if kinds and kinds[info.Id] then
+                found[info.Id][part] = true
+            else
+                found[info.Id][part] = nil
+            end
+        end
+    end
+
+    local function Untrack(part)
+        for _, info in ipairs(PART_TYPES) do
+            found[info.Id][part] = nil
+            local d = drawn[info.Id][part]
+            if d then
+                pcall(function() d.Adorn:Destroy() end)
+                if d.Label then pcall(function() d.Label:Destroy() end) end
+                drawn[info.Id][part] = nil
+            end
+        end
+    end
+
+    local function FullScan()
+        if rescanning then return end
+        rescanning = true
+        local all = Workspace:GetDescendants()
+        for i, d in ipairs(all) do
+            if d:IsA("BasePart") then Track(d) end
+            if i % 2000 == 0 then task.wait() end
+            if not partGui then break end
+        end
+        rescanning = false
+    end
+
+    local function Undraw(typeId, part)
+        local d = drawn[typeId][part]
+        if d then
+            pcall(function() d.Adorn:Destroy() end)
+            if d.Label then pcall(function() d.Label:Destroy() end) end
+            drawn[typeId][part] = nil
+        end
+    end
+
+    local chamsUsed = 0
+
+    local function Draw(info, part)
+        local d = drawn[info.Id][part]
+        local color = PartColor(info)
+        local mode = partSettings.Draw
+        if d and d.Mode ~= mode then Undraw(info.Id, part) d = nil end
+        if not d then
+            local adorn
+            if mode == "Chams" then
+                if chamsUsed >= 30 then return end
+                adorn = Instance.new("Highlight")
+                adorn.Adornee = part
+                adorn.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                adorn.FillTransparency = 0.6
+                chamsUsed = chamsUsed + 1
+            elseif mode == "Fill" then
+                adorn = Instance.new("BoxHandleAdornment")
+                adorn.Adornee = part
+                adorn.Size = part.Size
+                adorn.AlwaysOnTop = true
+                adorn.ZIndex = 2
+                adorn.Transparency = 0.6
+            else
+                adorn = Instance.new("SelectionBox")
+                adorn.Adornee = part
+                adorn.LineThickness = 0.06
+                adorn.SurfaceTransparency = 0.92
+            end
+            adorn.Name = "DawnsPart" .. info.Id
+            adorn.Parent = partGui
+            local label
+            if partSettings.Labels then
+                label = Instance.new("BillboardGui")
+                label.Adornee = part
+                label.AlwaysOnTop = true
+                label.Size = UDim2.fromOffset(160, 22)
+                label.StudsOffset = Vector3.new(0, part.Size.Y / 2 + 1, 0)
+                label.Parent = partGui
+                local t = Instance.new("TextLabel")
+                t.BackgroundTransparency = 1
+                t.Size = UDim2.fromScale(1, 1)
+                t.Font = Enum.Font.GothamBold
+                t.TextSize = 12
+                t.TextStrokeTransparency = 0.3
+                t.Text = info.Id .. ": " .. part.Name
+                t.TextColor3 = color
+                t.Parent = label
+            end
+            d = {Adorn = adorn, Label = label, Mode = mode}
+            drawn[info.Id][part] = d
+        end
+        local a = d.Adorn
+        if a:IsA("Highlight") then
+            a.FillColor, a.OutlineColor = color, color
+        elseif a:IsA("SelectionBox") then
+            a.Color3, a.SurfaceColor3 = color, color
+        else
+            a.Color3 = color
+            a.Size = part.Size
+        end
+    end
+
+    local function PartFrame()
+        local cam = Workspace.CurrentCamera
+        local origin = cam and cam.CFrame.Position or Vector3.zero
+        chamsUsed = 0
+        for _, info in ipairs(PART_TYPES) do
+            if partOn[info.Id] then
+                local list = {}
+                for part in pairs(found[info.Id]) do
+                    if part.Parent then
+                        local dist = (part.Position - origin).Magnitude
+                        if dist <= partSettings.Range then table.insert(list, {part, dist}) end
+                    else
+                        found[info.Id][part] = nil
+                    end
+                end
+                table.sort(list, function(a, b) return a[2] < b[2] end)
+                local keep = {}
+                for i = 1, math.min(#list, partSettings.MaxPer) do
+                    keep[list[i][1]] = true
+                    Draw(info, list[i][1])
+                end
+                for part in pairs(drawn[info.Id]) do
+                    if not keep[part] then Undraw(info.Id, part) end
+                end
+            else
+                for part in pairs(drawn[info.Id]) do Undraw(info.Id, part) end
+            end
+        end
+    end
+
+    local function PartStop()
+        if partLoop then partLoop:Disconnect() partLoop = nil end
+        for _, c in ipairs(partConns) do pcall(function() c:Disconnect() end) end
+        table.clear(partConns)
+        for _, info in ipairs(PART_TYPES) do
+            for part in pairs(drawn[info.Id]) do Undraw(info.Id, part) end
+            table.clear(found[info.Id])
+        end
+        if partGui then partGui:Destroy() partGui = nil end
+    end
+
+    local function PartStart()
+        if partGui then return end
+        partGui = Instance.new("ScreenGui")
+        partGui.Name = "DawnsPartESP"
+        partGui.ResetOnSpawn = false
+        partGui.Parent = Options.ScreenParent or Workspace.CurrentCamera
+        table.insert(partConns, Workspace.DescendantAdded:Connect(function(d)
+            if d:IsA("BasePart") then task.defer(Track, d)
+            elseif d:IsA("TouchTransmitter") and d.Parent and d.Parent:IsA("BasePart") then task.defer(Track, d.Parent) end
+        end))
+        table.insert(partConns, Workspace.DescendantRemoving:Connect(function(d)
+            if d:IsA("BasePart") then Untrack(d) end
+        end))
+        task.spawn(FullScan)
+        local acc, rescan = 0, 0
+        partLoop = RunService.Heartbeat:Connect(function(dt)
+            acc = acc + dt
+            rescan = rescan + dt
+            if acc >= 0.25 then
+                acc = 0
+                local ok, err = pcall(PartFrame)
+                if not ok then log("Warning", "Part ESP: " .. tostring(err)) end
+            end
+            -- Collision/transparency can change at runtime: re-check everything now and then.
+            if rescan >= 15 then
+                rescan = 0
+                task.spawn(FullScan)
+            end
+        end)
+    end
+
+    local function PartAny()
+        for _, v in pairs(partOn) do if v then return true end end
+        return false
+    end
+
+    for _, info in ipairs(PART_TYPES) do
+        modules.Add({
+            Id = "ESP.Part" .. info.Id,
+            Name = "ESP: " .. info.Name,
+            Group = "Universal",
+            OnEnable = function()
+                partOn[info.Id] = true
+                PartStart()
+            end,
+            OnDisable = function()
+                partOn[info.Id] = false
+                for part in pairs(drawn[info.Id]) do Undraw(info.Id, part) end
+                if not PartAny() then PartStop() end
+            end
+        })
+    end
+
+    addCleanup(PartStop)
+
+    local function BuildPartESP(parent)
+        local partRowsOut = {}
+        local o = 0
+        local function Next() o = o + 1 return o end
+
+        for _, info in ipairs(PART_TYPES) do
+            partRowsOut["Part" .. info.Id] = modules.CreateRow("ESP.Part" .. info.Id, parent, {
+                Text = info.Name,
+                LayoutOrder = Next()
+            })
+        end
+
+        local function Note(text)
+            local label = Instance.new("TextLabel")
+            label.BackgroundTransparency = 1
+            label.Size = UDim2.new(1, 0, 0, 0)
+            label.AutomaticSize = Enum.AutomaticSize.Y
+            label.LayoutOrder = Next()
+            label.Text = text
+            label.TextWrapped = true
+            label.TextSize = 13
+            label.Font = Enum.Font.GothamMedium
+            label.TextColor3 = style.Text
+            label.TextTransparency = 0.35
+            label.TextXAlignment = Enum.TextXAlignment.Left
+            label.Parent = parent
+        end
+
+        local drawDropdown = GUI.CreateWidget("Dropdown", parent, {
+            Name = "PartDraw",
+            Options = {
+                {Text = "Draw: outline boxes (ours, no limit)", Value = "Outline"},
+                {Text = "Draw: filled boxes (ours, no limit)", Value = "Fill"},
+                {Text = "Draw: chams (max 30 at a time)", Value = "Chams"}
+            },
+            Value = partSettings.Draw,
+            Size = UDim2.new(1, 0, 0, 34),
+            LayoutOrder = Next()
+        })
+        drawDropdown.OnChanged:Connect(function(value)
+            partSettings.Draw = value
+            SaveSettings()
+        end)
+
+        local labelSwitch = GUI.CreateWidget("Switch", parent, {
+            Name = "PartLabels",
+            Text = "Name labels on parts",
+            Value = partSettings.Labels == true,
+            Size = UDim2.new(1, 0, 0, 32),
+            LayoutOrder = Next()
+        })
+        labelSwitch.OnChanged:Connect(function(value)
+            partSettings.Labels = value == true
+            SaveSettings()
+            for _, info in ipairs(PART_TYPES) do
+                for part in pairs(drawn[info.Id]) do Undraw(info.Id, part) end
+            end
+        end)
+
+        local rangeSlider = GUI.CreateWidget("Slider", parent, {
+            Name = "PartRange", Text = "Range", Min = 25, Max = 3000, Step = 25,
+            Value = partSettings.Range, Suffix = " studs",
+            Size = UDim2.new(1, 0, 0, 48), LayoutOrder = Next()
+        })
+        rangeSlider.OnChanged:Connect(function(v) partSettings.Range = v SaveSettings() end)
+
+        local maxSlider = GUI.CreateWidget("Slider", parent, {
+            Name = "PartMax", Text = "Max parts per type (closest first)", Min = 10, Max = 1000, Step = 10,
+            Value = partSettings.MaxPer,
+            Size = UDim2.new(1, 0, 0, 48), LayoutOrder = Next()
+        })
+        maxSlider.OnChanged:Connect(function(v) partSettings.MaxPer = v SaveSettings() end)
+
+        for _, info in ipairs(PART_TYPES) do
+            local picker = GUI.CreateWidget("ColorPicker", parent, {
+                Name = "PartColor_" .. info.Id,
+                Text = info.Id .. " color",
+                Value = PartColor(info),
+                Size = UDim2.new(1, 0, 0, 34),
+                LayoutOrder = Next()
+            })
+            picker.OnChanged:Connect(function(color)
+                partSettings.Colors[info.Id] = ToHex(color)
+                SaveSettings()
+            end)
+        end
+
+        Note("Teleports and killbricks are found by touch parts with telling names (tp, portal, kill, lava...), "
+            .. "so oddly named ones can be missed. Ghost and barrier are exact: they check collision and see-through.")
+
+        return partRowsOut
+    end
+
+
     -- Page
 
     local scroll = Instance.new("ScrollingFrame")
@@ -648,10 +1053,52 @@ return function(GUI, GuiData, page, Options)
     scrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
     scrollLayout.Parent = scroll
 
+    -- Collapsible section: a header button and a content frame under it.
+    local function Collapsible(name, title, order, key, default)
+        if settings[key] == nil then settings[key] = default end
+
+        local button = GUI.CreateWidget("Button", scroll, {
+            Name = name .. "Header",
+            Text = "",
+            Size = UDim2.new(1, 0, 0, 34),
+            LayoutOrder = order
+        })
+
+        local frame = Instance.new("Frame")
+        frame.Name = name
+        frame.BackgroundTransparency = 1
+        frame.BorderSizePixel = 0
+        frame.Size = UDim2.new(1, 0, 0, 0)
+        frame.AutomaticSize = Enum.AutomaticSize.Y
+        frame.LayoutOrder = order + 1
+        frame.Parent = scroll
+
+        local layout = Instance.new("UIListLayout")
+        layout.Padding = UDim.new(0, 6)
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+        layout.Parent = frame
+
+        local function Refresh()
+            button:SetText((settings[key] and "-  " or "+  ") .. title)
+            frame.Visible = settings[key] == true
+        end
+
+        button.OnClick:Connect(function()
+            settings[key] = not settings[key]
+            Refresh()
+            SaveSettings()
+        end)
+
+        Refresh()
+        return frame
+    end
+
+    local espSection = Collapsible("ESPTypes", "ESP", 1, "TypesExpanded", true)
+
     local rows = {}
 
     for index, info in ipairs(TYPES) do
-        rows[info.Id] = modules.CreateRow("ESP." .. info.Id, scroll, {
+        rows[info.Id] = modules.CreateRow("ESP." .. info.Id, espSection, {
             Text = info.Name,
             LayoutOrder = index
         })
@@ -944,6 +1391,11 @@ return function(GUI, GuiData, page, Options)
     healthNote.Font = Enum.Font.GothamMedium
     healthNote.TextSize = 13
     healthNote.TextTransparency = 0.35
+
+    -- Part ESP
+    local partSection = Collapsible("PartESP", "Part ESP", 200, "PartExpanded", true)
+    local partRows = BuildPartESP(partSection)
+    for id, row in pairs(partRows) do rows[id] = row end
 
     return {
         Rows = rows,
