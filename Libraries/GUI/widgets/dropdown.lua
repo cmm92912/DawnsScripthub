@@ -565,6 +565,37 @@ function Dropdown.Create(renderer, parent, options)
     local baseReset = component.Reset
     local baseDestroy = component.Destroy
 
+    -- Keep the open list above everything around it. With Sibling z-ordering only siblings
+    -- compare, so every ancestor up to the scrolling list gets lifted too; with Global
+    -- z-ordering every descendant compares, so the popup's own rows get lifted as well.
+    local LIFT = 1000
+    local lifted = {}
+
+    local function lift(node)
+        if lifted[node] == nil and node:IsA("GuiObject") then
+            lifted[node] = node.ZIndex
+            node.ZIndex = node.ZIndex + LIFT
+        end
+    end
+
+    local function liftAll()
+        for _, d in ipairs(popup:GetDescendants()) do lift(d) end
+        lift(popup)
+
+        local node = instance.Parent
+        while node and node:IsA("GuiObject") and not node:IsA("ScrollingFrame") do
+            lift(node)
+            node = node.Parent
+        end
+    end
+
+    local function dropAll()
+        for node, z in pairs(lifted) do
+            if node.Parent then node.ZIndex = z end
+        end
+        table.clear(lifted)
+    end
+
     function component:Open(instant)
         if opened
             or not self:IsEnabled()
@@ -575,7 +606,8 @@ function Dropdown.Create(renderer, parent, options)
 
         opened = true
 
-        instance.ZIndex = baseZIndex + 100
+        instance.ZIndex = baseZIndex + LIFT
+        liftAll()
 
         popup.Visible = true
 
@@ -602,7 +634,8 @@ function Dropdown.Create(renderer, parent, options)
         }, instant, function()
             if not opened and not self:IsDestroyed() then
                 popup.Visible = false
-                    instance.ZIndex = baseZIndex
+                instance.ZIndex = baseZIndex
+                dropAll()
             end
         end)
 
