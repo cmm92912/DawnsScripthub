@@ -81,6 +81,14 @@ return {
         GameIds = {6301368885}
     },
 
+    {
+        Id = "BlockTycoon",
+        Name = "Block Tycoon",
+        Script = "Games/Block Tycoon/main.lua",
+        PlaceIds = {8317588085},
+        GameIds = {3187798118}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
