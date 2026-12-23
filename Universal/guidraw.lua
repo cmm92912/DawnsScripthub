@@ -5,7 +5,8 @@ return function(GUI)
     local screen = GUI.CreateManagedScreen({
         Name = "DawnsUniversal",
         ResetOnSpawn = false,
-        IgnoreGuiInset = true
+        IgnoreGuiInset = true,
+        Overlay = true
     })
 
     local panel = GUI.CreateRoundedBox(screen:GetRoot(), {

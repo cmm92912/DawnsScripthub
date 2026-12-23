@@ -163,17 +163,22 @@ local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 -- Copies from before this update didn't register themselves; find them by name.
 local function RemoveOldScreens()
     local player = game:GetService("Players").LocalPlayer
-    local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+    local containers = {player and player:FindFirstChildOfClass("PlayerGui")}
 
-    if not playerGui then
-        return
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then table.insert(containers, hui) end
     end
+    pcall(function() table.insert(containers, game:GetService("CoreGui")) end)
 
-    for _, child in ipairs(playerGui:GetChildren()) do
-        if child:IsA("ScreenGui")
-            and (child.Name == "DawnsUniversal" or child.Name == "DawnsRestore") then
+    for _, container in ipairs(containers) do
+        local ok, children = pcall(container.GetChildren, container)
+        for _, child in ipairs(ok and children or {}) do
+            if child:IsA("ScreenGui")
+                and (child.Name == "DawnsUniversal" or child.Name == "DawnsRestore") then
 
-            child:Destroy()
+                pcall(child.Destroy, child)
+            end
         end
     end
 end

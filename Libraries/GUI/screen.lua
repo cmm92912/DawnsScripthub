@@ -9,6 +9,24 @@ function Screen.new(options)
 
     local parent = options.Parent
 
+    -- Overlay screens sit above everything, the Roblox menu included: the executor's hidden
+    -- UI container (or CoreGui) instead of PlayerGui, top display order, drawn over the menu blur.
+    if not parent and options.Overlay then
+        if type(gethui) == "function" then
+            local ok, hui = pcall(gethui)
+            if ok and hui then parent = hui end
+        end
+        if not parent then
+            local ok, core = pcall(function() return game:GetService("CoreGui") end)
+            if ok and core and pcall(function() local _ = core.Name end) then
+                -- Only use CoreGui if we can actually put things in it.
+                local test = Instance.new("Folder")
+                if pcall(function() test.Parent = core end) then parent = core end
+                test:Destroy()
+            end
+        end
+    end
+
     if not parent then
         local player = Players.LocalPlayer
 
@@ -22,7 +40,10 @@ function Screen.new(options)
     instance.Name = options.Name or "DawnScreen"
     instance.ResetOnSpawn = options.ResetOnSpawn == true
     instance.IgnoreGuiInset = options.IgnoreGuiInset == true
-    instance.DisplayOrder = options.DisplayOrder or 0
+    instance.DisplayOrder = options.DisplayOrder or (options.Overlay and 999999 or 0)
+    if options.Overlay then
+        pcall(function() instance.OnTopOfCoreBlur = true end)
+    end
     instance.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     instance.Enabled = options.Enabled ~= false
 

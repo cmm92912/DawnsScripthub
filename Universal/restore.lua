@@ -16,7 +16,8 @@ return function(GUI, GuiData, RestoreFunction)
         Parent = mainInstance.Parent,
         ResetOnSpawn = false,
         IgnoreGuiInset = true,
-        DisplayOrder = mainInstance.DisplayOrder + 1
+        DisplayOrder = mainInstance.DisplayOrder + 1,
+        Overlay = true
     })
 
     local root = restoreScreen:GetRoot()
