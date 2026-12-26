@@ -27,6 +27,7 @@ local KINDS = {
 
 return function(tab)
     local Dawn = tab.Dawn
+    local GUI = tab.GUI
     local ui = Dawn.UI
 
     local settings = Dawn.GameConfig.Section("ParasiteTesting")
@@ -36,6 +37,28 @@ return function(tab)
         EspNames = true, SilentAim = false, AimFov = 200, AimHead = true, AimParasites = true,
         DamageMult = 1, InfAmmo = false
     })
+    if type(settings.KindColors) ~= "table" then settings.KindColors = {} end
+    if type(settings.TypeColors) ~= "table" then settings.TypeColors = {} end
+
+    -- Colours: each kind has a default; any kind, and any parasite type (by name), can be
+    -- switched to "Use custom" with its own colour.
+    local DEFAULT = {}
+    for _, k in ipairs(KINDS) do DEFAULT[k.Id] = k.Color end
+
+    local function Hex(hex, fallback)
+        local ok, c = pcall(Color3.fromHex, tostring(hex or ""))
+        return ok and c or fallback
+    end
+
+    local function ColorFor(kind, model)
+        if kind == "Parasite" and model then
+            local t = settings.TypeColors[model.Name]
+            if t and t.Custom then return Hex(t.Color, DEFAULT.Parasite) end
+        end
+        local k = settings.KindColors[kind]
+        if k and k.Custom then return Hex(k.Color, DEFAULT[kind]) end
+        return DEFAULT[kind]
+    end
 
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "ParasiteMain")
@@ -85,6 +108,7 @@ return function(tab)
     tab:Add(function() espGui:Destroy() end)
 
     local tags = {} -- [model] = {Chams, Label, Text, Kind}
+    local onParasiteType -- set by the colours UI: adds a row the first time a parasite type is seen
     local function Drop(model)
         local t = tags[model]
         if t then
@@ -116,13 +140,13 @@ return function(tab)
             local hum = model:FindFirstChildOfClass("Humanoid")
             if kind and settings["Esp" .. kind] and hum and hum.Health > 0 then
                 keep[model] = true
-                local info
-                for _, k in ipairs(KINDS) do if k.Id == kind then info = k end end
+                local color = ColorFor(kind, model)
+                if kind == "Parasite" and onParasiteType then onParasiteType(model.Name) end
                 local t = tags[model]
                 if t and t.Kind ~= kind then Drop(model) t = nil end
                 if not t then
                     local chams = NewChams(model)
-                    chams.FillColor, chams.OutlineColor = info.Color, info.Color
+                    chams.FillColor, chams.OutlineColor = color, color
                     chams.FillTransparency, chams.OutlineTransparency = 0.55, 0
                     chams.Enabled = true
                     local b = Instance.new("BillboardGui")
@@ -136,13 +160,15 @@ return function(tab)
                     l.Size = UDim2.fromScale(1, 1)
                     l.Font = Enum.Font.GothamBold
                     l.TextSize = 13
-                    l.TextColor3 = info.Color
+                    l.TextColor3 = color
                     l.TextStrokeTransparency = 0.3
                     l.Parent = b
                     t = {Chams = chams, Label = b, Text = l, Kind = kind}
                     tags[model] = t
                 end
                 t.Label.Enabled = settings.EspNames
+                t.Chams.FillColor, t.Chams.OutlineColor = color, color
+                t.Text.TextColor3 = color
                 local root = model:FindFirstChild("HumanoidRootPart")
                 local d = (root and myRoot) and math.floor((root.Position - myRoot.Position).Magnitude) or 0
                 t.Text.Text = string.format("%s · %s · %dhp · %dm", model.Name, kind, math.floor(hum.Health), d)
@@ -304,7 +330,80 @@ return function(tab)
     ui.Label(esp, "Blue humans · green infected · pink puppeteers · red parasites. Uses Dawn chams, so "
         .. "there's no limit on how many show.", 6, {Faded = true, Height = 30})
 
-    local guns = ui.Section(list, "Guns", 2, "Parasite.Guns", true)
+    -- Colour rows: "Use default / Use custom" dropdown + colour picker (+ reset button).
+    local function ColorRow(parent, title, store, key, default, order)
+        local entry = store[key]
+        if type(entry) ~= "table" then entry = {Custom = false} store[key] = entry end
+
+        local holder = Instance.new("Frame")
+        holder.BackgroundTransparency = 1
+        holder.Size = UDim2.new(1, 0, 0, 0)
+        holder.AutomaticSize = Enum.AutomaticSize.Y
+        holder.LayoutOrder = order
+        holder.Parent = parent
+        local layout = Instance.new("UIListLayout", holder)
+        layout.Padding = UDim.new(0, 4)
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+        local mode = GUI.CreateWidget("Dropdown", holder, {
+            Name = "Mode", LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 34),
+            Options = {
+                {Text = title .. ": use default color", Value = "Default"},
+                {Text = title .. ": use custom color", Value = "Custom"}
+            },
+            Value = entry.Custom and "Custom" or "Default"
+        })
+        local picker = GUI.CreateWidget("ColorPicker", holder, {
+            Name = "Color", Text = title .. " color", LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 34),
+            Value = Hex(entry.Color, default)
+        })
+        local reset = GUI.CreateWidget("Button", holder, {
+            Name = "UseDefault", Text = "Use Default Color", LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 30)
+        })
+
+        local function Refresh()
+            picker:GetInstance().Visible = entry.Custom == true
+            reset:GetInstance().Visible = entry.Custom == true
+        end
+
+        mode.OnChanged:Connect(function(value)
+            entry.Custom = value == "Custom"
+            if entry.Custom and not entry.Color then entry.Color = default:ToHex() end
+            Refresh()
+            Save()
+        end)
+        picker.OnChanged:Connect(function(color)
+            entry.Color = color:ToHex()
+            Save()
+        end)
+        reset.OnClick:Connect(function()
+            entry.Custom = false
+            entry.Color = nil
+            mode:SetValue("Default")
+            Refresh()
+            Save()
+        end)
+        Refresh()
+    end
+
+    local colors = ui.Section(list, "Colors", 2, "Parasite.Colors", false)
+    for i, k in ipairs(KINDS) do
+        ColorRow(colors, k.Name, settings.KindColors, k.Id, k.Color, i)
+    end
+
+    local typesSection = ui.Section(list, "Parasite type colors", 3, "Parasite.TypeColors", false)
+    ui.Label(typesSection, "Each kind of parasite shows up here the first time you see one. 'Use default' "
+        .. "follows the Parasites color above.", 0, {Faded = true, Height = 30})
+    local typeRows, typeOrder = {}, 0
+    onParasiteType = function(name)
+        if typeRows[name] then return end
+        typeRows[name] = true
+        typeOrder = typeOrder + 1
+        ColorRow(typesSection, name, settings.TypeColors, name, DEFAULT.Parasite, typeOrder)
+    end
+    for name in pairs(settings.TypeColors) do onParasiteType(name) end
+
+    local guns = ui.Section(list, "Guns", 4, "Parasite.Guns", true)
     ui.Toggle(guns, "Silent aim", settings, "SilentAim", 1, Save)
     ui.Slider(guns, "Aim circle size (px)", settings, "AimFov", 2, {Min = 30, Max = 800}, Save)
     ui.Toggle(guns, "Aim for the head", settings, "AimHead", 3, Save)

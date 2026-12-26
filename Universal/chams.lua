@@ -19,8 +19,7 @@
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
-local OUTLINE_SCALE = 1.06 -- how much bigger the outline copy is
-local OUTLINE_PAD = 0.12   -- plus a flat amount, so thin parts still get an edge
+local OUTLINE_PAD = 0.08 -- studs added on every side of the outline copy (a thin rim, like a Highlight's)
 
 return function(screenParent)
     local Chams = {}
@@ -58,6 +57,23 @@ return function(screenParent)
     end
 
     -- A visual-only copy of one part: same shape and mesh, nothing else.
+    -- R6 bodies get their shape from CharacterMesh objects on the character, not on the part,
+    -- so a plain copy of the limb is just a box. Rebuild that shape as a SpecialMesh.
+    local BODY_PART = {
+        Head = Enum.BodyPart.Head, Torso = Enum.BodyPart.Torso,
+        ["Left Arm"] = Enum.BodyPart.LeftArm, ["Right Arm"] = Enum.BodyPart.RightArm,
+        ["Left Leg"] = Enum.BodyPart.LeftLeg, ["Right Leg"] = Enum.BodyPart.RightLeg,
+    }
+
+    local function CharacterMeshFor(part)
+        local bodyPart = BODY_PART[part.Name]
+        local model = part.Parent
+        if not bodyPart or not model then return nil end
+        for _, c in ipairs(model:GetChildren()) do
+            if c:IsA("CharacterMesh") and c.BodyPart == bodyPart and c.MeshId ~= 0 then return c end
+        end
+    end
+
     local function CopyPart(part)
         local ok, copy = pcall(function()
             local archivable = part.Archivable
@@ -82,16 +98,30 @@ return function(screenParent)
         if copy:IsA("MeshPart") then pcall(function() copy.TextureID = "" end) end
         local mesh = copy:FindFirstChildOfClass("SpecialMesh")
         if mesh then mesh.TextureId = "" end
+        if not mesh and not copy:IsA("MeshPart") then
+            local cm = CharacterMeshFor(part)
+            if cm then
+                local sm = Instance.new("SpecialMesh")
+                sm.MeshType = Enum.MeshType.FileMesh
+                sm.MeshId = "rbxassetid://" .. tostring(cm.MeshId)
+                sm.Parent = copy
+            end
+        end
         return copy
     end
 
+    -- Make the outline copy a thin rim bigger on every side, per axis, so it hugs the shape.
     local function Grow(copy, part)
         local s = part.Size
+        local factor = Vector3.new(
+            (s.X + OUTLINE_PAD * 2) / math.max(s.X, 0.01),
+            (s.Y + OUTLINE_PAD * 2) / math.max(s.Y, 0.01),
+            (s.Z + OUTLINE_PAD * 2) / math.max(s.Z, 0.01))
         local mesh = copy:FindFirstChildOfClass("SpecialMesh")
         if mesh then
-            mesh.Scale = mesh.Scale * OUTLINE_SCALE + Vector3.new(OUTLINE_PAD, OUTLINE_PAD, OUTLINE_PAD) / math.max(s.Magnitude, 0.1)
+            mesh.Scale = mesh.Scale * factor
         else
-            copy.Size = s * OUTLINE_SCALE + Vector3.new(OUTLINE_PAD, OUTLINE_PAD, OUTLINE_PAD)
+            copy.Size = s * factor
         end
     end
 
