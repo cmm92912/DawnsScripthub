@@ -35,7 +35,7 @@ return function(tab)
     ui.Defaults(settings, {
         EspHuman = false, EspInfected = true, EspPuppeteer = true, EspParasite = true,
         EspNames = true, SilentAim = false, AimFov = 200, AimHead = true, AimParasites = true,
-        DamageMult = 1, InfAmmo = false
+        InfAmmo = false, FireRateBoost = 1, FullAuto = false
     })
     if type(settings.KindColors) ~= "table" then settings.KindColors = {} end
     if type(settings.TypeColors) ~= "table" then settings.TypeColors = {} end
@@ -213,80 +213,78 @@ return function(tab)
         return best
     end
 
-    -- Hooks: damage multiplier + silent aim -------------------------------------------------
-    -- Real hits: the target fields get swapped to the silent-aim target, damage multiplied.
-    -- Misses: each shot (VisualizeBullet) waits briefly; if no real hit was sent, one is sent
-    -- for the target, reusing the last real hit's extra fields (misc/critical/gore).
-    local inflict = ReplicatedStorage:FindFirstChild("InflictTarget")
-    local bullet = ReplicatedStorage:FindFirstChild("VisualizeBullet")
-    local template -- {misc, critical, gore}
-    local lastRealHit = 0
-
-    local function GunDamage(tool, headshot)
-        local setting = tool and tool:FindFirstChild("Setting")
-        local ok, data = pcall(require, setting)
-        local base = (ok and type(data) == "table" and data.BaseDamage) or 10
-        local mult = (ok and type(data) == "table" and data.HeadshotDamageMultiplier) or 1
-        return headshot and base * mult or base
-    end
-
-    if inflict and bullet and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+    -- Silent aim -------------------------------------------------------------------------
+    -- Guns fire real projectiles: the gun asks the camera for a ray through your cursor
+    -- (Camera:ScreenPointToRay, plus random spread) and the bullet flies that way. The
+    -- server rejects hits/damage it didn't expect, so instead of rewriting hits, this bends
+    -- that ray toward the target: the bullet itself flies at them (no spread either).
+    if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
         local old
         local function handler(self, ...)
-            if not alive or (self ~= inflict and self ~= bullet) or (type(checkcaller) == "function" and checkcaller()) then
-                return old(self, ...)
-            end
-            local method = getnamecallmethod()
-            if self == inflict and method == "InvokeServer" then
-                local args = table.pack(...)
-                lastRealHit = os.clock()
-                template = {args[6], args[7], args[9]}
-                if settings.SilentAim then
-                    local ok, target = pcall(PickTarget)
-                    if ok and target then
-                        args[3], args[4], args[8] = target.Humanoid, target.Root, target.Part
-                    end
+            if alive and settings.SilentAim and getnamecallmethod() == "ScreenPointToRay"
+                and not (type(checkcaller) == "function" and checkcaller())
+                and typeof(self) == "Instance" and self == Workspace.CurrentCamera then
+                local ok, target = pcall(PickTarget)
+                if ok and target then
+                    local from = self.CFrame.Position
+                    return Ray.new(from, (target.Part.Position - from).Unit)
                 end
-                if type(args[5]) == "number" then args[5] = args[5] * settings.DamageMult end
-                return old(self, table.unpack(args, 1, args.n))
-            elseif self == bullet and method == "FireServer" and settings.SilentAim then
-                local tool = ...
-                local shotAt = os.clock()
-                task.delay(0.15, function()
-                    if lastRealHit >= shotAt or not template then return end
-                    local ok, target = pcall(PickTarget)
-                    if not (ok and target) then return end
-                    local dmg = GunDamage(tool, target.Part.Name == "Head") * settings.DamageMult
-                    pcall(inflict.InvokeServer, inflict, tool, LocalPlayer, target.Humanoid, target.Root, dmg,
-                        template[1], template[2], target.Part, template[3])
-                end)
             end
             return old(self, ...)
         end
         old = hookmetamethod(game, "__namecall", type(newcclosure) == "function" and newcclosure(handler) or handler)
     end
 
-    -- Infinite ammo: edit every gun's settings table (found in memory): no limit, huge mag,
-    -- instant reload. Takes effect from your next reload.
+    -- Guns: infinite ammo, fire rate, full auto ------------------------------------------
+    -- Ammo: each gun's local mag/reserve only change through its own ChangeMagAndAmmo
+    -- OnClientEvent handler, so that handler is called directly with 100k/100k: instant,
+    -- no reload needed. Fire rate / auto edit the gun's settings table (found in memory).
+    local AMMO = 100000
     local savedGuns = {}
+
+    local function GunTools()
+        local out = {}
+        for _, holder in ipairs({LocalPlayer.Character, LocalPlayer:FindFirstChildOfClass("Backpack")}) do
+            for _, t in ipairs(holder and holder:GetChildren() or {}) do
+                if t:IsA("Tool") and t:FindFirstChild("GunScript_Server") then table.insert(out, t) end
+            end
+        end
+        return out
+    end
+
     task.spawn(function()
         while alive do
-            task.wait(1)
-            if type(getgc) == "function" then
-                if settings.InfAmmo then
-                    for _, v in ipairs(getgc(true)) do
-                        if type(v) == "table" and rawget(v, "AmmoPerMag") and rawget(v, "BaseDamage") and rawget(v, "FireRate") then
-                            if not savedGuns[v] then
-                                savedGuns[v] = {v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled}
-                            end
-                            v.AmmoPerMag = 9999
-                            v.ReloadTime = 0
-                            v.LimitedAmmoEnabled = false
+            task.wait(0.5)
+            if settings.InfAmmo and type(getconnections) == "function" then
+                for _, tool in ipairs(GunTools()) do
+                    local remote = tool.GunScript_Server:FindFirstChild("ChangeMagAndAmmo")
+                    if remote then
+                        for _, c in ipairs(getconnections(remote.OnClientEvent)) do
+                            if c.Function then pcall(c.Function, AMMO, AMMO) end
                         end
                     end
-                else
-                    for v, s in pairs(savedGuns) do
-                        v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = s[1], s[2], s[3]
+                end
+            end
+            if type(getgc) == "function" then
+                local want = settings.InfAmmo or settings.FireRateBoost > 1 or settings.FullAuto
+                for _, v in ipairs(want and getgc(true) or {}) do
+                    if type(v) == "table" and rawget(v, "AmmoPerMag") and rawget(v, "BaseDamage") and rawget(v, "FireRate") then
+                        if not savedGuns[v] then
+                            savedGuns[v] = {v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto}
+                        end
+                        local orig = savedGuns[v]
+                        if settings.InfAmmo then
+                            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = AMMO, 0, false
+                        else
+                            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = orig[1], orig[2], orig[3]
+                        end
+                        v.FireRate = orig[4] / math.max(1, settings.FireRateBoost)
+                        v.Auto = settings.FullAuto or orig[5]
+                    end
+                end
+                if not want then
+                    for v, o in pairs(savedGuns) do
+                        v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto = o[1], o[2], o[3], o[4], o[5]
                         savedGuns[v] = nil
                     end
                 end
@@ -294,7 +292,9 @@ return function(tab)
         end
     end)
     tab:Add(function()
-        for v, s in pairs(savedGuns) do v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = s[1], s[2], s[3] end
+        for v, o in pairs(savedGuns) do
+            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto = o[1], o[2], o[3], o[4], o[5]
+        end
     end)
 
     -- FOV circle
@@ -330,8 +330,9 @@ return function(tab)
     ui.Label(esp, "Blue humans · green infected · pink puppeteers · red parasites. Uses Dawn chams, so "
         .. "there's no limit on how many show.", 6, {Faded = true, Height = 30})
 
-    -- Colour rows: "Use default / Use custom" dropdown + colour picker (+ reset button).
-    local function ColorRow(parent, title, store, key, default, order)
+    -- Colour rows: a "Use custom color" switch; the picker only works while it's on.
+    -- Each category ends with a "Reset all to default" button that turns every switch off.
+    local function ColorRow(parent, title, store, key, default, order, rows)
         local entry = store[key]
         if type(entry) ~= "table" then entry = {Custom = false} store[key] = entry end
 
@@ -345,61 +346,80 @@ return function(tab)
         layout.Padding = UDim.new(0, 4)
         layout.SortOrder = Enum.SortOrder.LayoutOrder
 
-        local mode = GUI.CreateWidget("Dropdown", holder, {
-            Name = "Mode", LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 34),
-            Options = {
-                {Text = title .. ": use default color", Value = "Default"},
-                {Text = title .. ": use custom color", Value = "Custom"}
-            },
-            Value = entry.Custom and "Custom" or "Default"
+        local switch = GUI.CreateWidget("Switch", holder, {
+            Name = "UseCustom", Text = title .. ": use custom color", LayoutOrder = 1,
+            Size = UDim2.new(1, 0, 0, 32), Value = entry.Custom == true
         })
         local picker = GUI.CreateWidget("ColorPicker", holder, {
             Name = "Color", Text = title .. " color", LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 34),
             Value = Hex(entry.Color, default)
         })
-        local reset = GUI.CreateWidget("Button", holder, {
-            Name = "UseDefault", Text = "Use Default Color", LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 30)
-        })
 
         local function Refresh()
-            picker:GetInstance().Visible = entry.Custom == true
-            reset:GetInstance().Visible = entry.Custom == true
+            -- Off: the picker shows the default colour and can't be changed.
+            if not entry.Custom then
+                pcall(picker.Close, picker, true)
+                pcall(picker.SetValue, picker, default, true)
+            end
+            pcall(picker.SetEnabled, picker, entry.Custom == true)
         end
 
-        mode.OnChanged:Connect(function(value)
-            entry.Custom = value == "Custom"
-            if entry.Custom and not entry.Color then entry.Color = default:ToHex() end
+        switch.OnChanged:Connect(function(on)
+            entry.Custom = on == true
+            if entry.Custom then
+                if picker.SetValue then pcall(picker.SetValue, picker, Hex(entry.Color, default), true) end
+            end
             Refresh()
             Save()
         end)
         picker.OnChanged:Connect(function(color)
+            if not entry.Custom then
+                -- Locked while the switch is off: snap back to the default.
+                if picker.SetValue then pcall(picker.SetValue, picker, default, true) end
+                return
+            end
             entry.Color = color:ToHex()
             Save()
         end)
-        reset.OnClick:Connect(function()
-            entry.Custom = false
-            entry.Color = nil
-            mode:SetValue("Default")
-            Refresh()
+        Refresh()
+
+        if rows then
+            table.insert(rows, function()
+                entry.Custom = false
+                if switch.SetValue then pcall(switch.SetValue, switch, false, true) end
+                Refresh()
+            end)
+        end
+    end
+
+    local function ResetButton(parent, rows, order)
+        local b = GUI.CreateWidget("Button", parent, {
+            Name = "ResetAll", Text = "Reset all to default", LayoutOrder = order, Size = UDim2.new(1, 0, 0, 32)
+        })
+        b.OnClick:Connect(function()
+            for _, reset in ipairs(rows) do reset() end
             Save()
         end)
-        Refresh()
+        return b
     end
 
     local colors = ui.Section(list, "Colors", 2, "Parasite.Colors", false)
+    local kindRows = {}
     for i, k in ipairs(KINDS) do
-        ColorRow(colors, k.Name, settings.KindColors, k.Id, k.Color, i)
+        ColorRow(colors, k.Name, settings.KindColors, k.Id, k.Color, i, kindRows)
     end
+    ResetButton(colors, kindRows, 100)
 
     local typesSection = ui.Section(list, "Parasite type colors", 3, "Parasite.TypeColors", false)
-    ui.Label(typesSection, "Each kind of parasite shows up here the first time you see one. 'Use default' "
-        .. "follows the Parasites color above.", 0, {Faded = true, Height = 30})
-    local typeRows, typeOrder = {}, 0
+    ui.Label(typesSection, "Each kind of parasite shows up here the first time you see one. With its switch "
+        .. "off it uses the Parasites color.", 0, {Faded = true, Height = 30})
+    local typeRows, typeResets, typeOrder = {}, {}, 0
+    ResetButton(typesSection, typeResets, 100000)
     onParasiteType = function(name)
         if typeRows[name] then return end
         typeRows[name] = true
         typeOrder = typeOrder + 1
-        ColorRow(typesSection, name, settings.TypeColors, name, DEFAULT.Parasite, typeOrder)
+        ColorRow(typesSection, name, settings.TypeColors, name, DEFAULT.Parasite, typeOrder, typeResets)
     end
     for name in pairs(settings.TypeColors) do onParasiteType(name) end
 
@@ -408,9 +428,10 @@ return function(tab)
     ui.Slider(guns, "Aim circle size (px)", settings, "AimFov", 2, {Min = 30, Max = 800}, Save)
     ui.Toggle(guns, "Aim for the head", settings, "AimHead", 3, Save)
     ui.Toggle(guns, "Also target parasites (NPCs)", settings, "AimParasites", 4, Save)
-    ui.Slider(guns, "Damage multiplier", settings, "DamageMult", 5, {Min = 1, Max = 20, Step = 0.5, TypeMax = 1000}, Save)
-    ui.Toggle(guns, "Infinite ammo (reload once to apply)", settings, "InfAmmo", 6, Save)
-    ui.Label(guns, "Your gun tells the server who it hit and for how much, so silent aim and the "
-        .. "multiplier rewrite that. Missed shots get a hit sent for the target once you've landed one real hit.",
-        7, {Faded = true, Height = 44})
+    ui.Toggle(guns, "Infinite ammo (100k, instant)", settings, "InfAmmo", 5, Save)
+    ui.Slider(guns, "Fire rate boost (x faster)", settings, "FireRateBoost", 6, {Min = 1, Max = 10, Step = 0.5}, Save)
+    ui.Toggle(guns, "Full auto (hold to fire)", settings, "FullAuto", 7, Save)
+    ui.Label(guns, "Silent aim bends your shot toward the target, so the bullet really flies at them. "
+        .. "Damage can't be raised: the server rejects hits that don't match the gun. Fire rate may get "
+        .. "capped by the server too.", 8, {Faded = true, Height = 58})
 end
