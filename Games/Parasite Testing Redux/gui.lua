@@ -34,8 +34,8 @@ return function(tab)
     local function Save() Dawn.GameConfig.Save() end
     ui.Defaults(settings, {
         EspHuman = false, EspInfected = true, EspPuppeteer = true, EspParasite = true,
-        EspNames = true, SilentAim = false, AimFov = 200, AimHead = true, AimParasites = true,
-        InfAmmo = false, FireRateBoost = 1, FullAuto = false, NoRecoil = false
+        EspNames = true, AimFov = 200, AimHead = true, AimParasites = true,
+        FireRateBoost = 3
     })
     if type(settings.KindColors) ~= "table" then settings.KindColors = {} end
     if type(settings.TypeColors) ~= "table" then settings.TypeColors = {} end
@@ -65,6 +65,8 @@ return function(tab)
     local function log(kind, msg) pcall(Dawn.Log, kind, "[Parasite] " .. msg) end
     local alive = true
     tab:Add(function() alive = false end)
+    -- Which gun modules are on (driven by their module switches/keybinds).
+    local on = {SilentAim = false, InfAmmo = false, FireRate = false, FullAuto = false, NoRecoil = false}
 
     -- Who is what -------------------------------------------------------------------------
     local function KindOf(model)
@@ -221,10 +223,12 @@ return function(tab)
     if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
         local old
         local function handler(self, ...)
-            if alive and settings.SilentAim and getnamecallmethod() == "ScreenPointToRay"
+            if alive and on.SilentAim and getnamecallmethod() == "ScreenPointToRay"
                 and not (type(checkcaller) == "function" and checkcaller())
                 and typeof(self) == "Instance" and self == Workspace.CurrentCamera then
+                local held = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
                 local ok, target = pcall(PickTarget)
+                if held and settings.GunOn and settings.GunOn[held.Name] == false then ok = false end
                 if ok and target then
                     local from = self.CFrame.Position
                     return Ray.new(from, (target.Part.Position - from).Unit)
@@ -235,12 +239,15 @@ return function(tab)
         old = hookmetamethod(game, "__namecall", type(newcclosure) == "function" and newcclosure(handler) or handler)
     end
 
-    -- Guns: infinite ammo, fire rate, full auto ------------------------------------------
-    -- Ammo: each gun's local mag/reserve only change through its own ChangeMagAndAmmo
-    -- OnClientEvent handler, so that handler is called directly with 100k/100k: instant,
-    -- no reload needed. Fire rate / auto edit the gun's settings table (found in memory).
+    -- Guns: infinite ammo, fire rate, full auto, no recoil --------------------------------
+    -- Each is a module (switch + keybind + Toggle/Hold in the row), and each gun can be left out.
+    -- Ammo: each gun's mag/reserve only change through its own ChangeMagAndAmmo OnClientEvent
+    -- handler, so that handler is called directly with 100k/100k (instant, no reload).
+    -- Fire rate / auto / recoil: the gun's own Setting table, found through its GunScript_Local
+    -- (getsenv -> a function's upvalues), so it's per gun.
     local AMMO = 100000
-    local savedGuns = {}
+    if type(settings.GunOn) ~= "table" then settings.GunOn = {} end
+    local saved = {} -- [settingTable] = original values
 
     local function GunTools()
         local out = {}
@@ -252,59 +259,109 @@ return function(tab)
         return out
     end
 
+    local function GunAllowed(tool) return settings.GunOn[tool.Name] ~= false end
+
+    local settingCache = setmetatable({}, {__mode = "k"})
+    local function SettingOf(tool)
+        if settingCache[tool] then return settingCache[tool] end
+        local ls = tool:FindFirstChild("GunScript_Local")
+        if not ls or type(getsenv) ~= "function" or not (debug and debug.getupvalues) then return nil end
+        local ok, env = pcall(getsenv, ls)
+        if not ok or type(env) ~= "table" then return nil end
+        for _, fn in pairs(env) do
+            if type(fn) == "function" then
+                local okUp, ups = pcall(debug.getupvalues, fn)
+                for _, v in pairs(okUp and ups or {}) do
+                    if type(v) == "table" and rawget(v, "AmmoPerMag") and rawget(v, "FireRate") then
+                        settingCache[tool] = v
+                        return v
+                    end
+                end
+            end
+        end
+    end
+
+    local KEYS = {"AmmoPerMag", "ReloadTime", "LimitedAmmoEnabled", "FireRate", "Auto", "CameraRecoilingEnabled", "Recoil", "SpreadX", "SpreadY"}
+
+    local function Apply(v, allowed)
+        if not saved[v] then
+            local o = {}
+            for _, k in ipairs(KEYS) do o[k] = v[k] end
+            saved[v] = o
+        end
+        local o = saved[v]
+        local use = function(flag) return allowed and on[flag] end
+        if use("InfAmmo") then
+            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = AMMO, 0, false
+        else
+            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = o.AmmoPerMag, o.ReloadTime, o.LimitedAmmoEnabled
+        end
+        v.FireRate = use("FireRate") and o.FireRate / math.max(1, settings.FireRateBoost) or o.FireRate
+        v.Auto = use("FullAuto") or o.Auto
+        if use("NoRecoil") then
+            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = false, 0, 0, 0
+        else
+            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = o.CameraRecoilingEnabled, o.Recoil, o.SpreadX, o.SpreadY
+        end
+    end
+
+    local function RestoreAll()
+        for v, o in pairs(saved) do
+            for _, k in ipairs(KEYS) do v[k] = o[k] end
+        end
+        table.clear(saved)
+    end
+    tab:Add(RestoreAll)
+
+    local onGunSeen -- set by the UI: adds a per-gun switch the first time a gun shows up
+
     task.spawn(function()
         while alive do
-            task.wait(0.5)
-            if settings.InfAmmo and type(getconnections) == "function" then
-                for _, tool in ipairs(GunTools()) do
+            task.wait(0.4)
+            local tools = GunTools()
+            local mapped = 0
+            for _, tool in ipairs(tools) do
+                if onGunSeen then onGunSeen(tool.Name) end
+                local allowed = GunAllowed(tool)
+                local v = SettingOf(tool)
+                if v then
+                    mapped = mapped + 1
+                    Apply(v, allowed)
+                end
+                if on.InfAmmo and allowed and type(getconnections) == "function" then
                     local remote = tool.GunScript_Server:FindFirstChild("ChangeMagAndAmmo")
-                    if remote then
-                        for _, c in ipairs(getconnections(remote.OnClientEvent)) do
-                            if c.Function then pcall(c.Function, AMMO, AMMO) end
-                        end
+                    for _, c in ipairs(remote and getconnections(remote.OnClientEvent) or {}) do
+                        if c.Function then pcall(c.Function, AMMO, AMMO) end
                     end
                 end
             end
-            if type(getgc) == "function" then
-                local want = settings.InfAmmo or settings.FireRateBoost > 1 or settings.FullAuto or settings.NoRecoil
-                for _, v in ipairs(want and getgc(true) or {}) do
+            -- No per-gun access (executor without getsenv): fall back to every gun's table.
+            if mapped == 0 and #tools > 0 and type(getgc) == "function"
+                and (on.InfAmmo or on.FireRate or on.FullAuto or on.NoRecoil or next(saved)) then
+                for _, v in ipairs(getgc(true)) do
                     if type(v) == "table" and rawget(v, "AmmoPerMag") and rawget(v, "BaseDamage") and rawget(v, "FireRate") then
-                        if not savedGuns[v] then
-                            savedGuns[v] = {v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto,
-                                v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY}
-                        end
-                        local orig = savedGuns[v]
-                        if settings.InfAmmo then
-                            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = AMMO, 0, false
-                        else
-                            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = orig[1], orig[2], orig[3]
-                        end
-                        v.FireRate = orig[4] / math.max(1, settings.FireRateBoost)
-                        v.Auto = settings.FullAuto or orig[5]
-                        -- No recoil: no camera kick, and no spread (the random offset added to each shot).
-                        if settings.NoRecoil then
-                            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = false, 0, 0, 0
-                        else
-                            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = orig[6], orig[7], orig[8], orig[9]
-                        end
-                    end
-                end
-                if not want then
-                    for v, o in pairs(savedGuns) do
-                        v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto = o[1], o[2], o[3], o[4], o[5]
-                        v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = o[6], o[7], o[8], o[9]
-                        savedGuns[v] = nil
+                        Apply(v, true)
                     end
                 end
             end
         end
     end)
-    tab:Add(function()
-        for v, o in pairs(savedGuns) do
-            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto = o[1], o[2], o[3], o[4], o[5]
-            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = o[6], o[7], o[8], o[9]
-        end
-    end)
+
+    local MODULES = {
+        {Id = "SilentAim", Name = "Silent aim"},
+        {Id = "InfAmmo", Name = "Infinite ammo (100k, instant)"},
+        {Id = "FireRate", Name = "Fire rate boost"},
+        {Id = "FullAuto", Name = "Full auto (hold to fire)"},
+        {Id = "NoRecoil", Name = "Remove recoil (no kick, no spread)"},
+    }
+    for _, m in ipairs(MODULES) do
+        tab:AddModule({
+            Id = "Guns." .. m.Id,
+            Name = m.Name,
+            OnEnable = function() on[m.Id] = true end,
+            OnDisable = function() on[m.Id] = false end
+        })
+    end
 
     -- FOV circle
     local fov = Instance.new("Frame")
@@ -321,8 +378,8 @@ return function(tab)
     st.Color = Color3.new(1, 1, 1)
     st.Transparency = 0.5
     local fovConn = RunService.RenderStepped:Connect(function()
-        fov.Visible = settings.SilentAim
-        if settings.SilentAim then
+        fov.Visible = on.SilentAim
+        if on.SilentAim then
             local m = UserInputService:GetMouseLocation()
             fov.Size = UDim2.fromOffset(settings.AimFov * 2, settings.AimFov * 2)
             fov.Position = UDim2.fromOffset(m.X, m.Y)
@@ -433,15 +490,26 @@ return function(tab)
     for name in pairs(settings.TypeColors) do onParasiteType(name) end
 
     local guns = ui.Section(list, "Guns", 4, "Parasite.Guns", true)
-    ui.Toggle(guns, "Silent aim", settings, "SilentAim", 1, Save)
-    ui.Slider(guns, "Aim circle size (px)", settings, "AimFov", 2, {Min = 30, Max = 800}, Save)
-    ui.Toggle(guns, "Aim for the head", settings, "AimHead", 3, Save)
-    ui.Toggle(guns, "Also target parasites (NPCs)", settings, "AimParasites", 4, Save)
-    ui.Toggle(guns, "Infinite ammo (100k, instant)", settings, "InfAmmo", 5, Save)
-    ui.Slider(guns, "Fire rate boost (x faster)", settings, "FireRateBoost", 6, {Min = 1, Max = 10, Step = 0.5}, Save)
-    ui.Toggle(guns, "Full auto (hold to fire)", settings, "FullAuto", 7, Save)
-    ui.Toggle(guns, "Remove recoil (no camera kick, no spread)", settings, "NoRecoil", 7, Save)
-    ui.Label(guns, "Silent aim bends your shot toward the target, so the bullet really flies at them. "
-        .. "Damage can't be raised: the server rejects hits that don't match the gun. Fire rate may get "
-        .. "capped by the server too.", 8, {Faded = true, Height = 58})
+    for i, m in ipairs(MODULES) do
+        tab:CreateModuleRow("Guns." .. m.Id, guns, {Text = m.Name, LayoutOrder = i})
+    end
+    ui.Slider(guns, "Aim circle size (px)", settings, "AimFov", 10, {Min = 30, Max = 800}, Save)
+    ui.Toggle(guns, "Aim for the head", settings, "AimHead", 11, Save)
+    ui.Toggle(guns, "Also target parasites (NPCs)", settings, "AimParasites", 12, Save)
+    ui.Slider(guns, "Fire rate boost (x faster)", settings, "FireRateBoost", 13, {Min = 1, Max = 30, Step = 0.5, TypeMax = 200}, Save)
+    ui.Label(guns, "Each one has a keybind and Toggle/Hold in its row. Silent aim bends your shot toward the "
+        .. "target, so the bullet really flies at them.", 14, {Faded = true, Height = 44})
+
+    local perGun = ui.Section(list, "Which guns get the mods", 5, "Parasite.PerGun", false)
+    ui.Label(perGun, "Every gun you carry shows up here. Turn one off to leave it completely normal "
+        .. "(no ammo, fire rate, auto or recoil changes).", 0, {Faded = true, Height = 30})
+    local gunRows, gunOrder = {}, 0
+    onGunSeen = function(name)
+        if gunRows[name] then return end
+        gunRows[name] = true
+        gunOrder = gunOrder + 1
+        if settings.GunOn[name] == nil then settings.GunOn[name] = true end
+        ui.Toggle(perGun, name, settings.GunOn, name, gunOrder, Save)
+    end
+    for name in pairs(settings.GunOn) do onGunSeen(name) end
 end
