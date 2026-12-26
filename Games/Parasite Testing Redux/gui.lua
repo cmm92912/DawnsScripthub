@@ -301,7 +301,9 @@ return function(tab)
         -- Truly infinite, like the MeatGlock: an infinite mag means the gun never reloads
         -- (inf < inf is false) and firing takes inf - 1 = inf.
         if use("InfAmmo") then
-            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = INF, o.ReloadTime, false
+            -- Mag size stays normal (an infinite mag size makes shell-by-shell reloads loop forever);
+            -- the current ammo is what's infinite, and inf is never below the mag size, so no reload.
+            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = o.AmmoPerMag, o.ReloadTime, false
         else
             v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = o.AmmoPerMag, o.ReloadTime, o.LimitedAmmoEnabled
         end
@@ -323,7 +325,8 @@ return function(tab)
     end
     tab:Add(RestoreAll)
 
-    local infState = setmetatable({}, {__mode = "k"}) -- [tool] = whether it currently has inf ammo
+    local infListener, infConns = {}, {} -- [tool] = our OnClientEvent listener / its connection
+    tab:Add(function() for _, c in pairs(infConns) do pcall(function() c:Disconnect() end) end end)
     local onGunSeen -- set by the UI: adds a per-gun switch the first time a gun shows up
 
     task.spawn(function()
@@ -339,16 +342,31 @@ return function(tab)
                     mapped = mapped + 1
                     Apply(v, allowed, tool.Name)
                 end
-                -- Set the gun's own mag/reserve through its handler: inf/inf when on, a full
-                -- normal mag when turned back off. Only when the state changes (no spamming).
+                -- The server sends its own ammo count back (ChangeMagAndAmmo OnClientEvent),
+                -- which would undo infinite ammo; listen for that and put inf straight back.
                 local wantInf = on.InfAmmo and allowed
-                if infState[tool] ~= wantInf and type(getconnections) == "function" then
-                    local remote = tool.GunScript_Server:FindFirstChild("ChangeMagAndAmmo")
-                    local mag = wantInf and INF or (v and saved[v] and saved[v].AmmoPerMag) or 30
-                    for _, c in ipairs(remote and getconnections(remote.OnClientEvent) or {}) do
-                        if c.Function then pcall(c.Function, mag, wantInf and INF or mag) end
+                local remote = tool.GunScript_Server:FindFirstChild("ChangeMagAndAmmo")
+                if remote and type(getconnections) == "function" then
+                    local function SetAmmo(mag, reserve)
+                        for _, c in ipairs(getconnections(remote.OnClientEvent)) do
+                            if c.Function and c.Function ~= infListener[tool] then pcall(c.Function, mag, reserve) end
+                        end
                     end
-                    if infState[tool] ~= nil or wantInf then infState[tool] = wantInf end
+                    if wantInf and not infListener[tool] then
+                        local fn = function(mag)
+                            if on.InfAmmo and GunAllowed(tool) and mag ~= INF then
+                                task.defer(SetAmmo, INF, INF)
+                            end
+                        end
+                        infListener[tool] = fn
+                        infConns[tool] = remote.OnClientEvent:Connect(fn)
+                        SetAmmo(INF, INF)
+                    elseif not wantInf and infListener[tool] then
+                        infConns[tool]:Disconnect()
+                        infListener[tool], infConns[tool] = nil, nil
+                        local full = (v and saved[v] and saved[v].AmmoPerMag) or 30
+                        SetAmmo(full, full)
+                    end
                 end
             end
             -- No per-gun access (executor without getsenv): fall back to every gun's table.
