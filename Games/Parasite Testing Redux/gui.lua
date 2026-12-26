@@ -245,8 +245,15 @@ return function(tab)
     -- handler, so that handler is called directly with 100k/100k (instant, no reload).
     -- Fire rate / auto / recoil: the gun's own Setting table, found through its GunScript_Local
     -- (getsenv -> a function's upvalues), so it's per gun.
-    local AMMO = 100000
+    local INF = math.huge
     if type(settings.GunOn) ~= "table" then settings.GunOn = {} end
+    if type(settings.GunRate) ~= "table" then settings.GunRate = {} end -- [gun] = {Custom, Mult}
+
+    local function BoostFor(toolName)
+        local g = toolName and settings.GunRate[toolName]
+        if g and g.Custom and tonumber(g.Mult) then return math.max(0.1, tonumber(g.Mult)) end
+        return math.max(1, settings.FireRateBoost)
+    end
     local saved = {} -- [settingTable] = original values
 
     local function GunTools()
@@ -283,7 +290,7 @@ return function(tab)
 
     local KEYS = {"AmmoPerMag", "ReloadTime", "LimitedAmmoEnabled", "FireRate", "Auto", "CameraRecoilingEnabled", "Recoil", "SpreadX", "SpreadY"}
 
-    local function Apply(v, allowed)
+    local function Apply(v, allowed, toolName)
         if not saved[v] then
             local o = {}
             for _, k in ipairs(KEYS) do o[k] = v[k] end
@@ -291,12 +298,15 @@ return function(tab)
         end
         local o = saved[v]
         local use = function(flag) return allowed and on[flag] end
+        -- Truly infinite, like the MeatGlock: an infinite mag means the gun never reloads
+        -- (inf < inf is false) and firing takes inf - 1 = inf.
         if use("InfAmmo") then
-            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = AMMO, 0, false
+            v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = INF, o.ReloadTime, false
         else
             v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled = o.AmmoPerMag, o.ReloadTime, o.LimitedAmmoEnabled
         end
-        v.FireRate = use("FireRate") and o.FireRate / math.max(1, settings.FireRateBoost) or o.FireRate
+        local custom = toolName and settings.GunRate[toolName] and settings.GunRate[toolName].Custom
+        v.FireRate = (use("FireRate") or (allowed and custom)) and o.FireRate / BoostFor(toolName) or o.FireRate
         v.Auto = use("FullAuto") or o.Auto
         if use("NoRecoil") then
             v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = false, 0, 0, 0
@@ -313,6 +323,7 @@ return function(tab)
     end
     tab:Add(RestoreAll)
 
+    local infState = setmetatable({}, {__mode = "k"}) -- [tool] = whether it currently has inf ammo
     local onGunSeen -- set by the UI: adds a per-gun switch the first time a gun shows up
 
     task.spawn(function()
@@ -326,13 +337,18 @@ return function(tab)
                 local v = SettingOf(tool)
                 if v then
                     mapped = mapped + 1
-                    Apply(v, allowed)
+                    Apply(v, allowed, tool.Name)
                 end
-                if on.InfAmmo and allowed and type(getconnections) == "function" then
+                -- Set the gun's own mag/reserve through its handler: inf/inf when on, a full
+                -- normal mag when turned back off. Only when the state changes (no spamming).
+                local wantInf = on.InfAmmo and allowed
+                if infState[tool] ~= wantInf and type(getconnections) == "function" then
                     local remote = tool.GunScript_Server:FindFirstChild("ChangeMagAndAmmo")
+                    local mag = wantInf and INF or (v and saved[v] and saved[v].AmmoPerMag) or 30
                     for _, c in ipairs(remote and getconnections(remote.OnClientEvent) or {}) do
-                        if c.Function then pcall(c.Function, AMMO, AMMO) end
+                        if c.Function then pcall(c.Function, mag, wantInf and INF or mag) end
                     end
+                    if infState[tool] ~= nil or wantInf then infState[tool] = wantInf end
                 end
             end
             -- No per-gun access (executor without getsenv): fall back to every gun's table.
@@ -349,7 +365,7 @@ return function(tab)
 
     local MODULES = {
         {Id = "SilentAim", Name = "Silent aim"},
-        {Id = "InfAmmo", Name = "Infinite ammo (100k, instant)"},
+        {Id = "InfAmmo", Name = "Infinite ammo (inf / inf)"},
         {Id = "FireRate", Name = "Fire rate boost"},
         {Id = "FullAuto", Name = "Full auto (hold to fire)"},
         {Id = "NoRecoil", Name = "Remove recoil (no kick, no spread)"},
@@ -500,16 +516,30 @@ return function(tab)
     ui.Label(guns, "Each one has a keybind and Toggle/Hold in its row. Silent aim bends your shot toward the "
         .. "target, so the bullet really flies at them.", 14, {Faded = true, Height = 44})
 
-    local perGun = ui.Section(list, "Which guns get the mods", 5, "Parasite.PerGun", false)
-    ui.Label(perGun, "Every gun you carry shows up here. Turn one off to leave it completely normal "
-        .. "(no ammo, fire rate, auto or recoil changes).", 0, {Faded = true, Height = 30})
+    local perGun = ui.Section(list, "Per gun", 5, "Parasite.PerGun", false)
+    ui.Label(perGun, "Every gun you carry shows up here. 'Custom fire rate' gives that gun its own "
+        .. "multiplier (typed below it) instead of the slider above, even with the boost module off. "
+        .. "'Mods on' off leaves the gun completely normal.", 0, {Faded = true, Height = 44})
     local gunRows, gunOrder = {}, 0
     onGunSeen = function(name)
         if gunRows[name] then return end
         gunRows[name] = true
-        gunOrder = gunOrder + 1
         if settings.GunOn[name] == nil then settings.GunOn[name] = true end
-        ui.Toggle(perGun, name, settings.GunOn, name, gunOrder, Save)
+        local rate = settings.GunRate[name]
+        if type(rate) ~= "table" then rate = {Custom = false, Mult = 3} settings.GunRate[name] = rate end
+
+        gunOrder = gunOrder + 1
+        ui.Label(perGun, name, gunOrder * 10, {Bold = true, Height = 20})
+        ui.Toggle(perGun, name .. ": mods on", settings.GunOn, name, gunOrder * 10 + 1, Save)
+        ui.Toggle(perGun, name .. ": custom fire rate", rate, "Custom", gunOrder * 10 + 2, Save)
+        local box = GUI.CreateWidget("TextField", perGun, {
+            Name = "Rate_" .. name, Text = tostring(rate.Mult), Placeholder = "Multiplier, e.g. 5",
+            MaxLength = 6, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = gunOrder * 10 + 3
+        })
+        box.OnChanged:Connect(function(text)
+            local n = tonumber(text)
+            if n and n > 0 then rate.Mult = n Save() end
+        end)
     end
     for name in pairs(settings.GunOn) do onGunSeen(name) end
 end
