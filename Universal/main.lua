@@ -624,6 +624,41 @@ local function ToggleMenu()
     end
 end
 
+-- While the menu is open, the mouse is always free: first-person lock, shift lock and games
+-- that pin the mouse are all overridden. Re-applied every frame after the camera scripts run,
+-- plus a Modal button (Roblox's own way of freeing the mouse in first person).
+do
+    local UserInputService = game:GetService("UserInputService")
+    local RunService = game:GetService("RunService")
+    local BIND = "DawnsMenuMouseUnlock"
+
+    local modal = Instance.new("TextButton")
+    modal.Name = "MouseUnlock"
+    modal.BackgroundTransparency = 1
+    modal.Text = ""
+    modal.Size = UDim2.fromOffset(0, 0)
+    modal.Modal = true
+    modal.Parent = GuiData.Screen:GetRoot()
+
+    pcall(RunService.UnbindFromRenderStep, RunService, BIND)
+    RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value + 1, function()
+        local open = GuiData.Screen:IsVisible()
+        modal.Visible = open
+        if open then
+            if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            end
+            if not UserInputService.MouseIconEnabled then
+                UserInputService.MouseIconEnabled = true
+            end
+        end
+    end)
+
+    ModuleCleanup:Add(function()
+        pcall(RunService.UnbindFromRenderStep, RunService, BIND)
+    end)
+end
+
 GuiData.ToggleKeybind = Keybinds.Add("ToggleMenu", {
     Text = "Toggle menu",
     Default = DEFAULT_TOGGLE_KEY,
@@ -656,8 +691,13 @@ BuildDebugTab(GUI, Settings.DebugPage, {
 
 -- Universal > ESP
 
+-- Unlimited chams (Highlight look-alikes), shared by the ESP and game scripts (Dawn.Chams).
+local DawnChams = Fetch("Universal/chams.lua")(GuiData.Screen:GetInstance().Parent)
+ModuleCleanup:Add(function() DawnChams.Destroy() end)
+
 local ESP = BuildESP(GUI, GuiData, espPage, {
     Modules = Modules,
+    Chams = DawnChams,
     Config = Config,
     GameConfig = GameConfig,
     Style = Style,
@@ -827,6 +867,7 @@ Dawn.GUI = GUI
 Dawn.GuiData = GuiData
 Dawn.Layout = layout
 Dawn.Style = Style
+Dawn.Chams = DawnChams
 Dawn.GameList = GameList
 Dawn.KeybindManager = keybindManager
 

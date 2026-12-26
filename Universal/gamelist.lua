@@ -89,6 +89,14 @@ return {
         GameIds = {3187798118}
     },
 
+    {
+        Id = "ParasiteTesting",
+        Name = "Parasite Testing Redux",
+        Script = "Games/Parasite Testing Redux/main.lua",
+        PlaceIds = {107806182292192},
+        GameIds = {9715286395}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",

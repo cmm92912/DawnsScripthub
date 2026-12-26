@@ -88,6 +88,10 @@ return function(GUI, GuiData, page, Options)
     if type(settings.MaxDistance) ~= "number" then settings.MaxDistance = 1000 end
     if type(settings.Colors) ~= "table" then settings.Colors = {} end
     if settings.Expanded == nil then settings.Expanded = false end
+    if settings.ChamsMethod ~= "Highlight" then settings.ChamsMethod = "Dawn" end
+
+    -- Dawn chams: unlimited Highlight look-alikes (Universal/chams.lua).
+    local DawnChams = Options.Chams
 
     -- Settings for this game only
     local gameSettings = Options.GameConfig.Section("ESP")
@@ -187,7 +191,7 @@ return function(GUI, GuiData, page, Options)
         objects = {}
 
         if typeId == "Chams" then
-            local highlight = Instance.new("Highlight")
+            local highlight = (settings.ChamsMethod == "Dawn" and DawnChams) and DawnChams.new() or Instance.new("Highlight")
 
             highlight.Name = target.Model.Name
             highlight.Adornee = target.Model
@@ -784,8 +788,8 @@ return function(GUI, GuiData, page, Options)
         if not d then
             local adorn
             if mode == "Chams" then
-                if chamsUsed >= 30 then return end
-                adorn = Instance.new("Highlight")
+                if not DawnChams and chamsUsed >= 30 then return end
+                adorn = DawnChams and DawnChams.new() or Instance.new("Highlight")
                 adorn.Adornee = part
                 adorn.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                 adorn.FillTransparency = 0.6
@@ -827,7 +831,7 @@ return function(GUI, GuiData, page, Options)
             drawn[info.Id][part] = d
         end
         local a = d.Adorn
-        if a:IsA("Highlight") then
+        if type(a) == "table" or a:IsA("Highlight") then
             a.FillColor, a.OutlineColor = color, color
         elseif a:IsA("SelectionBox") then
             a.Color3, a.SurfaceColor3 = color, color
@@ -966,7 +970,7 @@ return function(GUI, GuiData, page, Options)
             Options = {
                 {Text = "Draw: outline boxes (ours, no limit)", Value = "Outline"},
                 {Text = "Draw: filled boxes (ours, no limit)", Value = "Fill"},
-                {Text = "Draw: chams (max 30 at a time)", Value = "Chams"}
+                {Text = "Draw: chams (Dawn chams, no limit)", Value = "Chams"}
             },
             Value = partSettings.Draw,
             Size = UDim2.new(1, 0, 0, 34),
@@ -1218,6 +1222,26 @@ return function(GUI, GuiData, page, Options)
     UpdateDistance()
 
     -- Chams colors (this game)
+
+    local methodDropdown = GUI.CreateWidget("Dropdown", content, {
+        Name = "ChamsMethod",
+        Options = {
+            {Text = "Chams: Dawn (no limit, exact shapes)", Value = "Dawn"},
+            {Text = "Chams: Roblox Highlight (max ~31)", Value = "Highlight"}
+        },
+        Value = settings.ChamsMethod,
+        Size = UDim2.new(1, 0, 0, 34),
+        LayoutOrder = NextOrder()
+    })
+
+    methodDropdown.OnChanged:Connect(function(value)
+        settings.ChamsMethod = value == "Highlight" and "Highlight" or "Dawn"
+        SaveSettings()
+        -- Rebuild every chams object with the new method.
+        for _, target in pairs(targets) do
+            DestroyObjects(target, "Chams")
+        end
+    end)
 
     Heading("Chams colors (saved for this game)")
 
