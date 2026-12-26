@@ -35,7 +35,7 @@ return function(tab)
     ui.Defaults(settings, {
         EspHuman = false, EspInfected = true, EspPuppeteer = true, EspParasite = true,
         EspNames = true, SilentAim = false, AimFov = 200, AimHead = true, AimParasites = true,
-        InfAmmo = false, FireRateBoost = 1, FullAuto = false
+        InfAmmo = false, FireRateBoost = 1, FullAuto = false, NoRecoil = false
     })
     if type(settings.KindColors) ~= "table" then settings.KindColors = {} end
     if type(settings.TypeColors) ~= "table" then settings.TypeColors = {} end
@@ -266,11 +266,12 @@ return function(tab)
                 end
             end
             if type(getgc) == "function" then
-                local want = settings.InfAmmo or settings.FireRateBoost > 1 or settings.FullAuto
+                local want = settings.InfAmmo or settings.FireRateBoost > 1 or settings.FullAuto or settings.NoRecoil
                 for _, v in ipairs(want and getgc(true) or {}) do
                     if type(v) == "table" and rawget(v, "AmmoPerMag") and rawget(v, "BaseDamage") and rawget(v, "FireRate") then
                         if not savedGuns[v] then
-                            savedGuns[v] = {v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto}
+                            savedGuns[v] = {v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto,
+                                v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY}
                         end
                         local orig = savedGuns[v]
                         if settings.InfAmmo then
@@ -280,11 +281,18 @@ return function(tab)
                         end
                         v.FireRate = orig[4] / math.max(1, settings.FireRateBoost)
                         v.Auto = settings.FullAuto or orig[5]
+                        -- No recoil: no camera kick, and no spread (the random offset added to each shot).
+                        if settings.NoRecoil then
+                            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = false, 0, 0, 0
+                        else
+                            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = orig[6], orig[7], orig[8], orig[9]
+                        end
                     end
                 end
                 if not want then
                     for v, o in pairs(savedGuns) do
                         v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto = o[1], o[2], o[3], o[4], o[5]
+                        v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = o[6], o[7], o[8], o[9]
                         savedGuns[v] = nil
                     end
                 end
@@ -294,6 +302,7 @@ return function(tab)
     tab:Add(function()
         for v, o in pairs(savedGuns) do
             v.AmmoPerMag, v.ReloadTime, v.LimitedAmmoEnabled, v.FireRate, v.Auto = o[1], o[2], o[3], o[4], o[5]
+            v.CameraRecoilingEnabled, v.Recoil, v.SpreadX, v.SpreadY = o[6], o[7], o[8], o[9]
         end
     end)
 
@@ -431,6 +440,7 @@ return function(tab)
     ui.Toggle(guns, "Infinite ammo (100k, instant)", settings, "InfAmmo", 5, Save)
     ui.Slider(guns, "Fire rate boost (x faster)", settings, "FireRateBoost", 6, {Min = 1, Max = 10, Step = 0.5}, Save)
     ui.Toggle(guns, "Full auto (hold to fire)", settings, "FullAuto", 7, Save)
+    ui.Toggle(guns, "Remove recoil (no camera kick, no spread)", settings, "NoRecoil", 7, Save)
     ui.Label(guns, "Silent aim bends your shot toward the target, so the bullet really flies at them. "
         .. "Damage can't be raised: the server rejects hits that don't match the gun. Fire rate may get "
         .. "capped by the server too.", 8, {Faded = true, Height = 58})
