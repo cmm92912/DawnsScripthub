@@ -105,6 +105,14 @@ return {
         GameIds = {4826476142}
     },
 
+    {
+        Id = "PassportPls",
+        Name = "Passport Pls",
+        Script = "Games/Passport Pls/main.lua",
+        PlaceIds = {133056964866725},
+        GameIds = {9792273312}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
