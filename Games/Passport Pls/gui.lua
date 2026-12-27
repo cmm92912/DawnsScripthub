@@ -21,7 +21,7 @@ return function(tab)
 
     local settings = Dawn.GameConfig.Section("PassportPls")
     local function Save() Dawn.GameConfig.Save() end
-    ui.Defaults(settings, {WheatEsp = true, ShowGrowing = false, Harvest = false, HarvestRange = 25, HarvestRate = 10})
+    ui.Defaults(settings, {WheatEsp = true, ShowGrowing = false, InstantWheat = true, InstantAll = false, Harvest = false, HarvestRange = 25, HarvestRate = 10})
 
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "PassportMain")
@@ -120,7 +120,50 @@ return function(tab)
     end)
     tab:Add(function() loop:Disconnect() for w in pairs(marks) do Unmark(w) end end)
 
-    -- Instant harvest -------------------------------------------------------------------------
+    -- Instant prompts ------------------------------------------------------------------------
+    -- Holding a prompt still works the normal way; its hold time is just set to 0, so the
+    -- harvest finishes the moment you press. Original hold times come back when turned off.
+    local ProximityPromptService = game:GetService("ProximityPromptService")
+    local savedHold = {} -- [prompt] = original HoldDuration
+
+    local function IsWheatPrompt(prompt)
+        local node = prompt.Parent
+        for _ = 1, 4 do
+            if not node then return false end
+            if CollectionService:HasTag(node, "JobWheat") or node.Name == "WheatField" then return true end
+            node = node.Parent
+        end
+        return false
+    end
+
+    local function Fix(prompt)
+        local want = settings.InstantAll or (settings.InstantWheat and IsWheatPrompt(prompt))
+        if want then
+            if savedHold[prompt] == nil then savedHold[prompt] = prompt.HoldDuration end
+            if prompt.HoldDuration ~= 0 then prompt.HoldDuration = 0 end
+        elseif savedHold[prompt] ~= nil then
+            prompt.HoldDuration = savedHold[prompt]
+            savedHold[prompt] = nil
+        end
+    end
+
+    -- Catch prompts the moment they show up for you, plus a sweep for ones already on screen.
+    local shown = ProximityPromptService.PromptShown:Connect(function(prompt) pcall(Fix, prompt) end)
+    local began = ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt) pcall(Fix, prompt) end)
+    tab:Add(function() shown:Disconnect() began:Disconnect() end)
+    task.spawn(function()
+        while alive do
+            for prompt in pairs(savedHold) do
+                if prompt.Parent then pcall(Fix, prompt) else savedHold[prompt] = nil end
+            end
+            task.wait(0.5)
+        end
+    end)
+    tab:Add(function()
+        for prompt, hold in pairs(savedHold) do pcall(function() prompt.HoldDuration = hold end) end
+    end)
+
+    -- Auto harvest (optional) --------------------------------------------------------------------------------------------------------------------------------
     local recent = {}
     local method = nil -- what worked last, logged once
 
@@ -181,8 +224,10 @@ return function(tab)
     local farm = ui.Section(list, "Farming", 1, "Passport.Farming", true)
     ui.Toggle(farm, "Wheat ESP (green = ready to harvest)", settings, "WheatEsp", 1, Save)
     ui.Toggle(farm, "Also show growing wheat (yellow, with seconds left)", settings, "ShowGrowing", 2, Save)
-    ui.Toggle(farm, "Instant harvest (harvests ready wheat around you)", settings, "Harvest", 3, Save)
-    ui.Slider(farm, "Harvest range (studs)", settings, "HarvestRange", 4, {Min = 5, Max = 100}, Save)
-    ui.Slider(farm, "Harvests per second", settings, "HarvestRate", 5, {Min = 1, Max = 30}, Save)
-    harvestStatus = ui.Label(farm, "Be on the farming job (and hold the scythe if it gives you one).", 6, {Faded = true, Height = 30})
+    ui.Toggle(farm, "Instant harvest (no hold time on wheat)", settings, "InstantWheat", 3, Save)
+    ui.Toggle(farm, "No hold time on every prompt in the game", settings, "InstantAll", 4, Save)
+    ui.Toggle(farm, "Auto harvest (harvests ready wheat around you by itself)", settings, "Harvest", 5, Save)
+    ui.Slider(farm, "Auto harvest range (studs)", settings, "HarvestRange", 6, {Min = 5, Max = 100}, Save)
+    ui.Slider(farm, "Auto harvests per second", settings, "HarvestRate", 7, {Min = 1, Max = 30}, Save)
+    harvestStatus = ui.Label(farm, "Instant harvest: press the prompt and it finishes right away.", 8, {Faded = true, Height = 30})
 end
