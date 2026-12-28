@@ -35,6 +35,8 @@ local CRASH_AFTER = 4       -- seconds without a heartbeat = crashed
 local ERROR_FLOOD = 25      -- the same Dawn error this many times in ERROR_WINDOW seconds = crashed
 local ERROR_WINDOW = 5
 local CLICK_TEST_EVERY = 5
+local TOGGLE_WAIT = 2       -- seconds to wait for the menu to open/close after its key
+local TOGGLE_MISSES = 2     -- misses in a row before it counts as a crash
 local STUCK_MOVE_AFTER = 4  -- seconds holding WASD without moving
 local MOUSE_LOCK_AFTER = 4
 local LOW_FPS = 12
@@ -401,7 +403,27 @@ OpenRecovery = function(reason)
         task.delay(after or 0, function()
             gui:Destroy()
             state.Recovering = false
+            state.CloseRecovery = nil
         end)
+    end
+
+    -- Closing it with the keys (when you opened it yourself): the Dawn menu comes back as it was.
+    state.CloseRecovery = function()
+        if gui.Parent == nil then return end
+        gui:Destroy()
+        state.Recovering = false
+        state.CloseRecovery = nil
+        state.LastBeat = os.clock()
+        state.Grace = os.clock() + 3
+        if state.ScreenInstance then pcall(function() state.ScreenInstance.Enabled = true end) end
+        pcall(function()
+            for _, child in ipairs(GuiParent():GetChildren()) do
+                if child:IsA("ScreenGui") and (child.Name == "DawnsUniversal" or child.Name == "DawnsRestore") then
+                    child.Enabled = true
+                end
+            end
+        end)
+        state.Note("ACTION", "Recovery menu closed with Ctrl + Shift + End")
     end
 
     local busy = false
@@ -509,13 +531,57 @@ local function Combo(key)
         and (Down(Enum.KeyCode.LeftShift) or Down(Enum.KeyCode.RightShift)) and Down(key)
 end
 
+-- Keys: Ctrl + Shift + End opens / closes the recovery menu, Ctrl + Shift + R resets the menu's
+-- position. Caught two ways so a quick tap still counts: an input listener, and a fast poll
+-- (the poll still works if input connections die).
+local lastKeyAction = {}
+local function KeyAction(key)
+    if lastKeyAction[key] and os.clock() - lastKeyAction[key] < 0.4 then return end
+    lastKeyAction[key] = os.clock()
+    if key == Enum.KeyCode.End then
+        if state.Recovering then
+            if state.CloseRecovery then state.CloseRecovery() end
+        elseif OpenRecovery then
+            OpenRecovery("Opened with Ctrl + Shift + End.")
+        end
+    elseif key == Enum.KeyCode.R then
+        local info = state.Info or {}
+        if info.ResetPosition and not state.Recovering then
+            state.Note("ACTION", "Ctrl + Shift + R: menu position reset")
+            pcall(info.ResetPosition)
+        end
+    end
+end
+
+pcall(function()
+    UserInputService.InputBegan:Connect(function(input)
+        if not state.Running then return end
+        local k = input.KeyCode
+        if (k == Enum.KeyCode.End or k == Enum.KeyCode.R) and pcall(Combo, k) and Combo(k) then
+            KeyAction(k)
+        end
+    end)
+end)
+
+task.spawn(function()
+    local was = {}
+    while state.Running do
+        task.wait(0.05)
+        for _, k in ipairs({Enum.KeyCode.End, Enum.KeyCode.R}) do
+            local ok, held = pcall(Combo, k)
+            held = ok and held
+            if held and not was[k] then KeyAction(k) end
+            was[k] = held
+        end
+    end
+end)
+
 -- Watch loop ------------------------------------------------------------------------------
 -- A plain loop (not an input or render connection), so it keeps going whatever breaks.
 local lastClickTest, clickPending = 0, nil
-local toggleWasDown, togglePending = false, nil
+local toggleWasDown, togglePending, toggleMisses = false, nil, 0
 local moveSince, lastRootPos = nil, nil
 local lockSince = nil
-local resetWasDown = false
 
 task.spawn(function()
     while state.Running do
@@ -526,19 +592,6 @@ task.spawn(function()
         local typing = false
         pcall(function() typing = UserInputService:GetFocusedTextBox() ~= nil end)
 
-        -- Ctrl + Shift + End: recovery menu.
-        local ok, held = pcall(Combo, Enum.KeyCode.End)
-        if ok and held and not state.Recovering then
-            OpenRecovery("Opened with Ctrl + Shift + End.")
-        end
-
-        -- Ctrl + Shift + R: menu back to the middle of the screen.
-        local okR, heldR = pcall(Combo, Enum.KeyCode.R)
-        if okR and heldR and not resetWasDown and info.ResetPosition then
-            state.Note("ACTION", "Ctrl + Shift + R: menu position reset")
-            pcall(info.ResetPosition)
-        end
-        resetWasDown = okR and heldR or false
 
         -- Heartbeat.
         if live and now - state.LastBeat > CRASH_AFTER then
@@ -569,15 +622,26 @@ task.spawn(function()
                 local okK, key = pcall(info.GetToggleKey)
                 local down = okK and key and Down(key) or false
                 if down and not toggleWasDown then
-                    local okV, vis = pcall(info.IsVisible)
-                    togglePending = okV and {At = now, Was = vis} or nil
+                    if togglePending then
+                        -- pressed again before we checked (open + close): can't tell, skip it
+                        togglePending = nil
+                    else
+                        local okV, vis = pcall(info.IsVisible)
+                        togglePending = okV and {At = now, Was = vis} or nil
+                    end
                 end
                 toggleWasDown = down
-                if togglePending and now - togglePending.At > 1 then
+                if togglePending and now - togglePending.At > TOGGLE_WAIT then
                     local okV, vis = pcall(info.IsVisible)
                     if okV and vis == togglePending.Was then
-                        Flag("The toggle key was pressed but the menu didn't open/close")
-                        OpenRecovery("The menu didn't react to its toggle key.")
+                        toggleMisses = toggleMisses + 1
+                        Flag(("The toggle key was pressed but the menu didn't open/close (%d in a row)"):format(toggleMisses))
+                        if toggleMisses >= TOGGLE_MISSES then
+                            OpenRecovery("The menu didn't react to its toggle key.")
+                            toggleMisses = 0
+                        end
+                    else
+                        toggleMisses = 0
                     end
                     togglePending = nil
                 end
