@@ -146,6 +146,46 @@ return function(tab)
         Dawn.GameConfig.Save()
     end
 
+    -- Cursor: Dead Rails locks and hides the mouse through its own MouseController
+    -- (ReplicatedStorage.Client.Game.Controllers.MouseController). While the Dawn menu is open we
+    -- ask it to unlock, the same way the game does for its photo capture.
+    do
+        local controller
+        local function Find()
+            if controller then return controller end
+            if type(getgc) ~= "function" then return nil end
+            for _, t in ipairs(getgc(true)) do
+                if type(t) == "table" and rawget(t, "requestUnlock") and rawget(t, "releaseUnlock") and rawget(t, "_unlockRequests") then
+                    controller = t
+                    break
+                end
+            end
+            return controller
+        end
+
+        local unlocked = false
+        local function Set(open)
+            local mc = Find()
+            if not mc then return end
+            if open and not unlocked then
+                unlocked = true
+                pcall(mc.requestUnlock, "DawnMenu")
+                pcall(mc.setMouseIconVisible, true)
+            elseif not open and unlocked then
+                unlocked = false
+                pcall(mc.releaseUnlock, "DawnMenu")
+            end
+        end
+
+        if Dawn.OnMenuToggle then
+            local disconnect = Dawn.OnMenuToggle(Set)
+            tab:Add(function()
+                disconnect()
+                Set(false)
+            end)
+        end
+    end
+
     local function PlaceType()
         local value = ReplicatedStorage:FindFirstChild("PlaceType")
 
@@ -2020,7 +2060,7 @@ return function(tab)
     -- Pair with Movement > Snap-back detector to find the ceiling.
 
     if settings.AlwaysSprint == nil then settings.AlwaysSprint = false end
-    if settings.SprintSpeed == nil then settings.SprintSpeed = 19 end
+    if settings.SprintSpeed == nil or settings.SprintSpeed == 19 then settings.SprintSpeed = 30 end
 
     local acSection = ui.Section(list, "Anti-cheat tests", 7, "DeadRails.AntiCheat", true)
 
@@ -2073,8 +2113,8 @@ return function(tab)
 
     ui.Toggle(acSection, "Always sprint (server thinks you're sprinting)", settings, "AlwaysSprint", 1, Save)
     ui.Slider(acSection, "Sprint walk speed", settings, "SprintSpeed", 2, {Min = 16, Max = 40, TypeMax = 200}, Save)
-    ui.Label(acSection, "Sprint is 19. Turn Movement > Walk speed off while using this, and turn on the "
-        .. "snap-back detector to see where it starts pulling you back.", 3, {Faded = true, Height = 48})
+    ui.Label(acSection, "Real sprint is 19; the server allows up to ~32 while sprinting, so 30 is the safe "
+        .. "default. Turn Movement > Walk speed off while using this.", 3, {Faded = true, Height = 48})
 
     task.spawn(function()
         while running do

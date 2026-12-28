@@ -633,7 +633,8 @@ return function(Dawn, tools)
             end
             local ranked = {}
             for src, s in pairs(scores) do
-                if s.Score >= 5 and not src:find("CoreGui", 1, true) and not src:find("CorePackages", 1, true) then
+                if s.Score >= 5 and not src:find("CoreGui", 1, true) and not src:find("CorePackages", 1, true)
+                    and src:sub(1, 5) ~= "Dawn/" then
                     local hits = {}
                     for h in pairs(s.Hits) do table.insert(hits, h) end
                     table.sort(hits)
@@ -696,7 +697,7 @@ return function(Dawn, tools)
         if ok then
             for name, info in pairs(binds) do
                 local keys = {}
-                for _, k in ipairs(info.inputTypes or {}) do table.insert(keys, tostring(k):gsub("Enum%.%a+%.", "")) end
+                for _, k in ipairs(info.inputTypes or {}) do table.insert(keys, (tostring(k):gsub("Enum%.%a+%.", ""))) end
                 table.insert(out, ("%s  keys: %s  priority: %s"):format(name, table.concat(keys, ", "), tostring(info.priorityLevel)))
             end
         end

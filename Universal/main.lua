@@ -668,11 +668,25 @@ do
     pcall(RunService.UnbindFromRenderStep, RunService, BIND)
     local guard = Watchdog and Watchdog.Guard or function(_, fn) return fn end
     local savedIcons = nil
+
+    -- Game tabs can react when the menu opens / closes (Dead Rails asks its own mouse
+    -- controller to unlock the cursor). Dawn.OnMenuToggle(fn(open)) -> disconnect function.
+    local toggleListeners = {}
+    local lastOpen = nil
+    Dawn.OnMenuToggle = function(fn)
+        toggleListeners[fn] = true
+        task.spawn(pcall, fn, GuiData.Screen:IsVisible())
+        return function() toggleListeners[fn] = nil end
+    end
     local mouse = nil
     pcall(function() mouse = game:GetService("Players").LocalPlayer:GetMouse() end)
     RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value + 1, guard("Mouse unlock (main.lua)", function()
         do
             local open = GuiData.Screen:IsVisible()
+            if open ~= lastOpen then
+                lastOpen = open
+                for fn in pairs(toggleListeners) do task.spawn(pcall, fn, open) end
+            end
             -- Holding right-click turns the camera: let the camera lock the mouse for that.
             local turning = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
             modal.Visible = open and not turning
