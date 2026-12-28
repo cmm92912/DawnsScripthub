@@ -640,10 +640,9 @@ task.spawn(function()
                     if okV and vis == togglePending.Was then
                         toggleMisses = toggleMisses + 1
                         Flag(("The toggle key was pressed but the menu didn't open/close (%d in a row)"):format(toggleMisses))
-                        if toggleMisses >= TOGGLE_MISSES then
-                            OpenRecovery("The menu didn't react to its toggle key.")
-                            toggleMisses = 0
-                        end
+                        -- Only noted for the crash log: the menu's keybind skips presses Roblox
+                        -- marks as taken (chat, text boxes, some game UI), so this can't tell a
+                        -- skipped press from a dead menu. The heartbeat and click test catch real crashes.
                     else
                         toggleMisses = 0
                     end
