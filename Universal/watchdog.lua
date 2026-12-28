@@ -53,18 +53,22 @@ local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
 -- One watchdog per session: a reload only refreshes what it knows about the menu.
-local state = Env[KEY]
-if type(state) == "table" and state.Running and state.Version == 2 then
-    return state
+-- Each Universal run brings the newest watchdog: the old one stops, and its logs carry over.
+local old = Env[KEY]
+if type(old) == "table" then
+    old.Running = false
+    if old.Recovering and old.CloseRecovery then pcall(old.CloseRecovery) end
+    for _, c in ipairs(type(old.Conns) == "table" and old.Conns or {}) do pcall(function() c:Disconnect() end) end
 end
-if type(state) == "table" then state.Running = false end -- an older watchdog: replace it
+local state
 
 state = {
-    Version = 2,
+    Version = 3,
+    Conns = {},
     Running = true,
-    Activity = {},       -- {Time, Kind, Text}
-    Errors = {},         -- [key] = {Count, Times = {...}, Text, Trace}
-    Flags = {},          -- problems seen, newest last
+    Activity = type(old) == "table" and type(old.Activity) == "table" and old.Activity or {},  -- {Time, Kind, Text}
+    Errors = type(old) == "table" and type(old.Errors) == "table" and old.Errors or {},      -- [key] = {Count, Times, Text, Trace}
+    Flags = type(old) == "table" and type(old.Flags) == "table" and old.Flags or {},        -- problems seen, newest last
     LastBeat = os.clock(),
     Alive = false,       -- true while a menu is loaded and beating
     Grace = 0,           -- os.clock() until which a missing heartbeat is fine (loading / reloading)
@@ -489,23 +493,23 @@ state.OpenRecovery = OpenRecovery
 
 -- Error listener: every error whose source is a Dawn file.
 pcall(function()
-    game:GetService("ScriptContext").Error:Connect(function(message, trace)
+    table.insert(state.Conns, game:GetService("ScriptContext").Error:Connect(function(message, trace)
         if tostring(message):find("Dawn/", 1, true) or tostring(trace):find("Dawn/", 1, true) then
             RecordError(tostring(message):match("(Dawn/[^:]+:%d+)") or "Dawn", message, trace)
         end
-    end)
+    end))
 end)
 pcall(function()
-    game:GetService("LogService").MessageOut:Connect(function(message, kind)
+    table.insert(state.Conns, game:GetService("LogService").MessageOut:Connect(function(message, kind)
         if kind == Enum.MessageType.MessageError and tostring(message):find("Dawn/", 1, true) then
             RecordError(tostring(message):match("(Dawn/[^:]+:%d+)") or "Dawn", message)
         end
-    end)
+    end))
 end)
 
 -- Input activity (what you pressed / clicked), for the crash log.
 pcall(function()
-    UserInputService.InputBegan:Connect(function(input, processed)
+    table.insert(state.Conns, UserInputService.InputBegan:Connect(function(input, processed)
         local t = input.UserInputType
         if t == Enum.UserInputType.Keyboard then
             state.Note("KEY", input.KeyCode.Name .. (processed and " (taken by UI)" or ""))
@@ -513,16 +517,16 @@ pcall(function()
             local pos = UserInputService:GetMouseLocation()
             state.Note("CLICK", ("%s at %d,%d%s"):format(t.Name, pos.X, pos.Y, processed and " (on UI)" or ""))
         end
-    end)
+    end))
 end)
 
 -- Frame time.
 local frameTimes, lowSince = {}, nil
 pcall(function()
-    RunService.RenderStepped:Connect(function(dt)
+    table.insert(state.Conns, RunService.RenderStepped:Connect(function(dt)
         frameTimes[#frameTimes + 1] = dt
         if #frameTimes > 60 then table.remove(frameTimes, 1) end
-    end)
+    end))
 end)
 
 local function Down(k) return UserInputService:IsKeyDown(k) end
@@ -554,13 +558,13 @@ local function KeyAction(key)
 end
 
 pcall(function()
-    UserInputService.InputBegan:Connect(function(input)
+    table.insert(state.Conns, UserInputService.InputBegan:Connect(function(input)
         if not state.Running then return end
         local k = input.KeyCode
         if (k == Enum.KeyCode.End or k == Enum.KeyCode.R) and pcall(Combo, k) and Combo(k) then
             KeyAction(k)
         end
-    end)
+    end))
 end)
 
 task.spawn(function()
