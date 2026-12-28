@@ -815,7 +815,12 @@ local Native = BuildNativeTab(GUI, GuiData, nativePage, {
     Games = GameList,
     IsLoaded = IsLoaded,
     IsCurrentGame = IsCurrentGame,
-    Load = LoadGame
+    Load = LoadGame,
+    Unload = function(entry)
+        if not Games.Remove(entry.Id) then
+            error("it isn't loaded")
+        end
+    end
 })
 
 local Detector = BuildOtherTab(GUI, GuiData, layout, otherMain, {

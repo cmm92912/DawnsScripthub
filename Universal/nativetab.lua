@@ -181,9 +181,28 @@ return function(GUI, GuiData, page, Options)
             Refresh()
         end)
 
+        -- Unload: only shown while the game's tab is loaded. Removes the tab and turns off
+        -- everything it was running.
+        local unload = GUI.CreateWidget("Button", row, {
+            Name = "Unload",
+            Text = "Unload",
+            Position = UDim2.new(1, -(BUTTON_WIDTH * 2 + 8), 0, 2),
+            Size = UDim2.fromOffset(BUTTON_WIDTH, ROW_HEIGHT - 4)
+        })
+
+        unload.OnClick:Connect(function()
+            local gameName = tostring(entry.Name or entry.Id)
+            local ok, err = pcall(Options.Unload, entry)
+            if unload:IsDestroyed() then return end
+            status.Text = ok and ("Unloaded " .. gameName .. ".") or ("Couldn't unload " .. gameName .. ": " .. tostring(err))
+            Refresh()
+        end)
+
         rows[index] = {
             Entry = entry,
-            Button = button
+            Button = button,
+            Unload = unload,
+            Labels = {name, updated}
         }
     end
 
@@ -193,6 +212,13 @@ return function(GUI, GuiData, page, Options)
                 local loaded = Options.IsLoaded and Options.IsLoaded(row.Entry)
 
                 row.Button:SetText(loaded and "Reload" or "Load")
+
+                local showUnload = loaded and Options.Unload ~= nil
+                pcall(function() row.Unload:GetInstance().Visible = showUnload end)
+                local textWidth = showUnload and (BUTTON_WIDTH * 2 + 20) or (BUTTON_WIDTH + 12)
+                for _, label in ipairs(row.Labels) do
+                    label.Size = UDim2.new(1, -textWidth, 0, label.Size.Y.Offset)
+                end
             end
         end
     end
