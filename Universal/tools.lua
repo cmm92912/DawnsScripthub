@@ -318,6 +318,35 @@ return function(Dawn, page)
 
     recordButton:GetInstance().Name = "Record"
 
+    -- Scripts the roots below don't reach: ones parented to nil (anti-cheats like to hide there)
+    -- and any other running script or loaded module. Roblox's own (CoreGui) are left out.
+    local function ExtraScripts()
+        local list, seenHere = {}, {}
+        local function consider(s)
+            if typeof(s) ~= "Instance" or seenHere[s] then return end
+            if not (s:IsA("LocalScript") or s:IsA("ModuleScript")) then return end
+            local okCore, isCore = pcall(function()
+                return s:IsDescendantOf(game:GetService("CoreGui")) or s:IsDescendantOf(game:GetService("CorePackages"))
+            end)
+            if okCore and isCore then return end
+            seenHere[s] = true
+            table.insert(list, s)
+        end
+        if type(getnilinstances) == "function" then
+            for _, inst in ipairs(getnilinstances()) do
+                consider(inst)
+                pcall(function() for _, d in ipairs(inst:GetDescendants()) do consider(d) end end)
+            end
+        end
+        for _, fn in ipairs({getrunningscripts, getloadedmodules, getscripts}) do
+            if type(fn) == "function" then
+                local ok, scripts = pcall(fn)
+                if ok and type(scripts) == "table" then for _, sc in ipairs(scripts) do consider(sc) end end
+            end
+        end
+        return list
+    end
+
     -- Client code: decompiles every script the client can see, so remotes, checks and
     -- anti-cheats can be read without hooking anything.
     local codeStatus = ui.Label(recordSection, "", 12, {Faded = true, Height = 34})
@@ -364,6 +393,16 @@ return function(Dawn, page)
             add(lp.Character)
             add(ReplicatedStorage)
             add(game:GetService("ReplicatedFirst"))
+            for _, sc in ipairs(ExtraScripts()) do
+                if not seen[sc] then
+                    seen[sc] = true
+                    local ok, src = pcall(decompile, sc)
+                    out[#out + 1] = ("-- ==== %s [%s] (nil / hidden) ====\n%s\n"):format(sc:GetFullName(), sc.ClassName,
+                        ok and src or ("-- failed: " .. tostring(src)))
+                    count = count + 1
+                    if count % 10 == 0 then task.wait() end
+                end
+            end
             local path = Dawn.Storage.WriteText("Dumps/" .. Label():gsub("Dump$", "") .. " Client Code "
                 .. os.date("%Y-%m-%d %H-%M-%S") .. ".txt", table.concat(out, "\n"))
             codeStatus.Text = "Saved " .. count .. " scripts to " .. tostring(path)
@@ -464,6 +503,16 @@ return function(Dawn, page)
         add(lp.Character)
         add(ReplicatedStorage)
         add(game:GetService("ReplicatedFirst"))
+        for _, sc in ipairs(ExtraScripts()) do
+            if not seen[sc] then
+                seen[sc] = true
+                local ok, src = pcall(decompile, sc)
+                out[#out + 1] = ("-- ==== %s [%s] (nil / hidden) ====\n%s\n"):format(sc:GetFullName(), sc.ClassName,
+                    ok and src or ("-- failed: " .. tostring(src)))
+                count = count + 1
+                if count % 10 == 0 then task.wait() end
+            end
+        end
         return table.concat(out, "\n"), count
     end
 
