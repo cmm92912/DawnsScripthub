@@ -2337,7 +2337,81 @@ return function(tab)
         end
     end)
 
-    local acSection = ui.Section(list, "Anti-cheat tests", 9, "DeadRails.AntiCheat", true)
+    -- Shoplifting (test) -------------------------------------------------------------------
+    -- Shop items are marked as owned by the shop (ECS ShopProperty). The game blocks them on YOUR
+    -- side: no "E" use, no putting in your sack, no welding; you're meant to drag them to the
+    -- register. These send the same messages the game sends for normal items, skipping that check:
+    --   Sack it:  Remotes Store(serverEntityId)       (what pressing the sack key sends)
+    --   Use it:   Actionable(serverEntityId)          (what pressing E sends: ammo, bandages...)
+    -- Whether the server checks ShopProperty itself is what this finds out. Replies go to the log.
+    ui.Defaults(settings, {StealKey = false})
+
+    local function NetRemote(name)
+        local folder = ReplicatedStorage:FindFirstChild("Shared")
+        for _, part in ipairs({"Universe", "Network", "RemoteEvent", name}) do
+            folder = folder and folder:FindFirstChild(part)
+        end
+        if folder then return folder end
+        local r = ReplicatedStorage:FindFirstChild("Remotes")
+        return r and r:FindFirstChild(name)
+    end
+
+    local function PointedItem()
+        local mouse = LocalPlayer:GetMouse()
+        local part = mouse.Target
+        while part and part ~= Workspace do
+            if part:GetAttribute("ServerEntityId") then return part, part:GetAttribute("ServerEntityId") end
+            part = part.Parent
+        end
+        return nil
+    end
+
+    local stealStatus
+    local function Steal(how)
+        local item, id = PointedItem()
+        if not item then
+            if stealStatus then stealStatus.Text = "Point your mouse at a shop item first." end
+            return
+        end
+        local remote = NetRemote(how == "sack" and "Store" or "Actionable")
+        if not remote then
+            if stealStatus then stealStatus.Text = "Couldn't find the " .. how .. " remote." end
+            return
+        end
+        remote:FireServer(id)
+        local msg = ("Sent %s for %s (id %s)"):format(how == "sack" and "Store" or "Actionable", item.Name, tostring(id))
+        if stealStatus then stealStatus.Text = msg .. ". Did it work?" end
+        Dawn.Log("Event", "[Shop test] " .. msg)
+    end
+
+    -- Log whatever the server answers on those remotes.
+    for _, name in ipairs({"Store", "Actionable"}) do
+        local remote = NetRemote(name)
+        if remote and remote:IsA("RemoteEvent") then
+            local c = remote.OnClientEvent:Connect(function(...)
+                local parts = {}
+                for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+                Dawn.Log("Event", "[Shop test] server " .. name .. " reply: " .. table.concat(parts, ", "))
+            end)
+            tab:Add(function() c:Disconnect() end)
+        end
+    end
+
+    local stealKeyConn = UserInputService.InputBegan:Connect(function(input, processed)
+        if not settings.StealKey or processed or UserInputService:GetFocusedTextBox() then return end
+        if input.KeyCode == Enum.KeyCode.G then Steal("sack") end
+        if input.KeyCode == Enum.KeyCode.H then Steal("use") end
+    end)
+    tab:Add(function() stealKeyConn:Disconnect() end)
+
+    local shopSection = ui.Section(list, "Shoplifting (test)", 9, "DeadRails.Shop", true)
+    ui.Label(shopSection, "Point your mouse at a shop item, then:", 1, {Faded = true})
+    ui.Button(shopSection, "Put it in my sack (no paying)", 2, function() Steal("sack") end)
+    ui.Button(shopSection, "Use / pick it up (no paying)", 3, function() Steal("use") end)
+    ui.Toggle(shopSection, "Keys: G = sack it, H = use it (pointing at the item)", settings, "StealKey", 4, Save)
+    stealStatus = ui.Label(shopSection, "", 5, {Faded = true, Height = 30})
+
+    local acSection = ui.Section(list, "Anti-cheat tests", 10, "DeadRails.AntiCheat", true)
 
     local function Remote(path)
         local node = ReplicatedStorage
