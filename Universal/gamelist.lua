@@ -113,6 +113,14 @@ return {
         GameIds = {9792273312}
     },
 
+    {
+        Id = "GenericRP",
+        Name = "generic roleplay gaem",
+        Script = "Games/Generic Roleplay/main.lua",
+        PlaceIds = {4598019433},
+        GameIds = {1499870257}
+    },
+
     -- Add Black Hole Core once its main.lua has code in it:
     -- {
     --     Id = "BlackHoleCore",
