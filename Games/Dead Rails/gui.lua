@@ -719,7 +719,10 @@ return function(tab)
     if type(esp.Unchecked) ~= "table" then esp.Unchecked = {} end
     if type(esp.Seen) ~= "table" then esp.Seen = {} end
     if type(esp.MaxDistance) ~= "number" then esp.MaxDistance = 2000 end
-    if type(esp.MaxChams) ~= "number" then esp.MaxChams = 31 end
+    if type(esp.MaxChams) ~= "number" or (esp.MaxChams == 31 and not esp.MaxChamsDawn) then
+        esp.MaxChams = 200 -- Dawn chams have no 31 limit
+        esp.MaxChamsDawn = true
+    end
     if esp.ShowDistance == nil then esp.ShowDistance = true end
 
     if type(esp.Chams) ~= "table" then
@@ -881,6 +884,31 @@ return function(tab)
     local ENTITY_FOLDERS = {"RuntimeEnemies", "NightEnemies", "RuntimeEntities"}
     local ITEM_FOLDERS = {"RuntimeItems", "ObjectModels"}
 
+    -- Zombies that wait inside buildings live in <Building>.StandaloneZombiePart.Zombies (and
+    -- other "Zombies" folders), not the enemy folders. Tracked as they appear.
+    local buildingZombies = {}
+    local function TrackZombieFolder(folder)
+        for _, m in ipairs(folder:GetChildren()) do
+            if m:IsA("Model") then buildingZombies[m] = true end
+        end
+        local c = folder.ChildAdded:Connect(function(m)
+            if m:IsA("Model") then buildingZombies[m] = true end
+        end)
+        tab:Add(function() c:Disconnect() end)
+    end
+    task.spawn(function()
+        for _, d in ipairs(Workspace:GetDescendants()) do
+            if d:IsA("Folder") and d.Name == "Zombies" then TrackZombieFolder(d) end
+        end
+    end)
+    do
+        local c = Workspace.DescendantAdded:Connect(function(d)
+            if d:IsA("Folder") and d.Name == "Zombies" then TrackZombieFolder(d) end
+        end)
+        tab:Add(function() c:Disconnect() end)
+    end
+    Dawn.DeadRailsBuildingZombies = buildingZombies
+
     local enabled = {}
 
     local function Collect()
@@ -939,6 +967,14 @@ return function(tab)
 
             for _, model in ipairs(folder and folder:GetChildren() or {}) do
                 AddEntity(model)
+            end
+        end
+
+        for model in pairs(buildingZombies) do
+            if model.Parent then
+                AddEntity(model)
+            else
+                buildingZombies[model] = nil
             end
         end
 
@@ -1046,13 +1082,15 @@ return function(tab)
 
     local function SetCham(mark, model, color, want)
         if want and not mark.Cham then
-            local cham = Instance.new("Highlight")
+            -- Dawn chams (Universal/chams.lua): the 31 closest are real Highlights, the rest
+            -- are drawn by Dawn, so there's no 31 limit. Falls back to a Highlight.
+            local cham = Dawn.Chams and Dawn.Chams.new() or Instance.new("Highlight")
             cham.Name = "DR_Cham"
             cham.Adornee = model
             cham.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
             cham.FillTransparency = 0.55
             cham.OutlineTransparency = 0
-            cham.Parent = EspHolder()
+            if not Dawn.Chams then cham.Parent = EspHolder() end
             mark.Cham = cham
         elseif not want and mark.Cham then
             mark.Cham:Destroy()
@@ -1090,7 +1128,7 @@ return function(tab)
         end)
 
         local chamCount = 0
-        local chamLimit = math.min(esp.MaxChams, 31)
+        local chamLimit = Dawn.Chams and esp.MaxChams or math.min(esp.MaxChams, 31)
 
         for _, entry in ipairs(list) do
             local mark = espMarks[entry.Model] or NewMark(entry.Model)
@@ -1545,7 +1583,7 @@ return function(tab)
     local settingsSection = ui.Section(espList, "Settings", 10, "DeadRails.ESP.Settings", false)
 
     ui.Slider(settingsSection, "Max distance", esp, "MaxDistance", 1, {Min = 50, Max = 5000, TypeMax = 100000}, Save)
-    ui.Slider(settingsSection, "Max chams (Roblox draws 31 at most)", esp, "MaxChams", 2, {Min = 0, Max = 31}, Save)
+    ui.Slider(settingsSection, "Max chams (closest 31 are Roblox Highlights, the rest Dawn chams)", esp, "MaxChams", 2, {Min = 0, Max = 500, Step = 5}, Save)
     ui.Toggle(settingsSection, "Show distance", esp, "ShowDistance", 3, Save)
     ui.Label(settingsSection, "Click a type to check / uncheck it. Right-click it for its color. "
         .. "Chams are on for hostiles and players by default.", 4, {Faded = true, Height = 34})
@@ -2180,8 +2218,8 @@ return function(tab)
     --   Use every gun you carry: fires guns from your backpack too; while one reloads, the next fires.
     --   Backdate shots: sends shots stamped just before the gun's reload started (does the server
     --   check the stamp or the moment it gets the shot?).
-    ui.Defaults(settings, {KillAura = false, KillAuraRange = 200, KillAuraHead = true, KillAuraAllGuns = false,
-        KillAuraBackdate = false, KillAuraVisible = false})
+    ui.Defaults(settings, {KillAura = false, KillAuraRange = 150, KillAuraHead = true, KillAuraAllGuns = false,
+        KillAuraBackdate = false, KillAuraVisible = true})
 
     local ENEMY_FOLDERS = {"RuntimeEnemies", "NightEnemies"}
     local reloadStarted = {} -- [gun] = server time the reload was sent
@@ -2235,6 +2273,18 @@ return function(tab)
                 end
             end
         end
+        for model in pairs(buildingZombies) do
+            if model.Parent then
+                local hum = model:FindFirstChildOfClass("Humanoid")
+                local part = settings.KillAuraHead and model:FindFirstChild("Head") or model.PrimaryPart or model:FindFirstChild("HumanoidRootPart")
+                if hum and part and hum.Health > 0 then
+                    local d = (part.Position - origin).Magnitude
+                    if d <= settings.KillAuraRange then
+                        table.insert(list, {Hum = hum, Part = part, Dist = d, Model = model})
+                    end
+                end
+            end
+        end
         table.sort(list, function(a, b) return a.Dist < b.Dist end)
         return list
     end
@@ -2256,6 +2306,61 @@ return function(tab)
             local reload = Remote("Reload")
             if reload then reload:FireServer(now, gun) end
         end
+    end
+
+    -- The server rebuilds each shot's pellets from the aim CFrame + the shot's time (spread
+    -- and bloom), the same way the game does on our side. So: work out where pellet 1 would
+    -- go with the game's own functions, turn the aim so pellet 1 lands on the target, and
+    -- only report the pellets that actually reach it.
+    local spreadFns
+    local function SpreadFns()
+        if spreadFns ~= nil then return spreadFns or nil end
+        spreadFns = false
+        local wc = WC()
+        local fire = wc and (originalFire or wc._fireSingleBullet)
+        if fire and debug.getupvalue then
+            pcall(function()
+                -- upvalues: ..., validateLivingCharacter (12), computeShotSpreadDeg (13), getRayDirections (14)
+                local spread, dirs = debug.getupvalue(fire, 13), debug.getupvalue(fire, 14)
+                if type(spread) == "function" and type(dirs) == "function" then
+                    spreadFns = {Spread = spread, Dirs = dirs}
+                end
+            end)
+        end
+        return spreadFns or nil
+    end
+
+    local function AimShot(gun, origin, target, stamp, pellets)
+        local goal = target.Part.Position
+        local aim = CFrame.new(origin, goal)
+        local fns = SpreadFns()
+        local hits = {}
+        if fns then
+            local ok = pcall(function()
+                local deg = fns.Spread(LocalPlayer.Character, gun, stamp)
+                local dirs = fns.Dirs(aim, pellets, math.rad(deg), stamp)
+                local first = dirs[1] and dirs[1].Unit
+                local want = (goal - origin).Unit
+                if first then
+                    local axis = first:Cross(want)
+                    local angle = math.acos(math.clamp(first:Dot(want), -1, 1))
+                    if axis.Magnitude > 1e-6 and angle > 1e-5 then
+                        aim = CFrame.fromAxisAngle(axis.Unit, angle) * (aim - aim.Position) + origin
+                    end
+                end
+                -- which pellets reach the target now
+                local dist = (goal - origin).Magnitude
+                local radius = math.max(target.Part.Size.Magnitude / 2, 1.5)
+                local newDirs = fns.Dirs(aim, pellets, math.rad(deg), stamp)
+                for i, d in ipairs(newDirs) do
+                    local point = origin + d.Unit * dist
+                    if (point - goal).Magnitude <= radius then hits[tostring(i)] = target.Hum end
+                end
+            end)
+            if ok and next(hits) then return aim, hits end
+        end
+        hits["1"] = target.Hum
+        return aim, hits
     end
 
     local auraShots = 0
@@ -2291,11 +2396,10 @@ return function(tab)
                             if reloading and settings.KillAuraBackdate and reloadStarted[gun] then
                                 stamp = reloadStarted[gun] - 0.05
                             end
-                            local pellets = GunValue(gun, "WeaponConfiguration", "PelletsPerBullet") or 1
-                            local hits = {}
-                            for i = 1, math.max(1, pellets) do hits[tostring(i)] = target.Hum end
+                            local pellets = math.max(1, GunValue(gun, "WeaponConfiguration", "PelletsPerBullet") or 1)
+                            local aim, hits = AimShot(gun, origin, target, stamp, pellets)
                             lastAuraShot[gun] = os.clock()
-                            shoot:FireServer(stamp, gun, CFrame.new(origin, target.Part.Position), hits)
+                            shoot:FireServer(stamp, gun, aim, hits)
                             auraShots = auraShots + 1
                             -- keep the game's own ammo counter in step for the held gun
                             local clientAmmo = gun:FindFirstChild("ClientWeaponState") and gun.ClientWeaponState:FindFirstChild("CurrentAmmo")
@@ -2337,81 +2441,7 @@ return function(tab)
         end
     end)
 
-    -- Shoplifting (test) -------------------------------------------------------------------
-    -- Shop items are marked as owned by the shop (ECS ShopProperty). The game blocks them on YOUR
-    -- side: no "E" use, no putting in your sack, no welding; you're meant to drag them to the
-    -- register. These send the same messages the game sends for normal items, skipping that check:
-    --   Sack it:  Remotes Store(serverEntityId)       (what pressing the sack key sends)
-    --   Use it:   Actionable(serverEntityId)          (what pressing E sends: ammo, bandages...)
-    -- Whether the server checks ShopProperty itself is what this finds out. Replies go to the log.
-    ui.Defaults(settings, {StealKey = false})
-
-    local function NetRemote(name)
-        local folder = ReplicatedStorage:FindFirstChild("Shared")
-        for _, part in ipairs({"Universe", "Network", "RemoteEvent", name}) do
-            folder = folder and folder:FindFirstChild(part)
-        end
-        if folder then return folder end
-        local r = ReplicatedStorage:FindFirstChild("Remotes")
-        return r and r:FindFirstChild(name)
-    end
-
-    local function PointedItem()
-        local mouse = LocalPlayer:GetMouse()
-        local part = mouse.Target
-        while part and part ~= Workspace do
-            if part:GetAttribute("ServerEntityId") then return part, part:GetAttribute("ServerEntityId") end
-            part = part.Parent
-        end
-        return nil
-    end
-
-    local stealStatus
-    local function Steal(how)
-        local item, id = PointedItem()
-        if not item then
-            if stealStatus then stealStatus.Text = "Point your mouse at a shop item first." end
-            return
-        end
-        local remote = NetRemote(how == "sack" and "Store" or "Actionable")
-        if not remote then
-            if stealStatus then stealStatus.Text = "Couldn't find the " .. how .. " remote." end
-            return
-        end
-        remote:FireServer(id)
-        local msg = ("Sent %s for %s (id %s)"):format(how == "sack" and "Store" or "Actionable", item.Name, tostring(id))
-        if stealStatus then stealStatus.Text = msg .. ". Did it work?" end
-        Dawn.Log("Event", "[Shop test] " .. msg)
-    end
-
-    -- Log whatever the server answers on those remotes.
-    for _, name in ipairs({"Store", "Actionable"}) do
-        local remote = NetRemote(name)
-        if remote and remote:IsA("RemoteEvent") then
-            local c = remote.OnClientEvent:Connect(function(...)
-                local parts = {}
-                for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
-                Dawn.Log("Event", "[Shop test] server " .. name .. " reply: " .. table.concat(parts, ", "))
-            end)
-            tab:Add(function() c:Disconnect() end)
-        end
-    end
-
-    local stealKeyConn = UserInputService.InputBegan:Connect(function(input, processed)
-        if not settings.StealKey or processed or UserInputService:GetFocusedTextBox() then return end
-        if input.KeyCode == Enum.KeyCode.G then Steal("sack") end
-        if input.KeyCode == Enum.KeyCode.H then Steal("use") end
-    end)
-    tab:Add(function() stealKeyConn:Disconnect() end)
-
-    local shopSection = ui.Section(list, "Shoplifting (test)", 9, "DeadRails.Shop", true)
-    ui.Label(shopSection, "Point your mouse at a shop item, then:", 1, {Faded = true})
-    ui.Button(shopSection, "Put it in my sack (no paying)", 2, function() Steal("sack") end)
-    ui.Button(shopSection, "Use / pick it up (no paying)", 3, function() Steal("use") end)
-    ui.Toggle(shopSection, "Keys: G = sack it, H = use it (pointing at the item)", settings, "StealKey", 4, Save)
-    stealStatus = ui.Label(shopSection, "", 5, {Faded = true, Height = 30})
-
-    local acSection = ui.Section(list, "Anti-cheat tests", 10, "DeadRails.AntiCheat", true)
+    local acSection = ui.Section(list, "Anti-cheat tests", 9, "DeadRails.AntiCheat", true)
 
     local function Remote(path)
         local node = ReplicatedStorage
