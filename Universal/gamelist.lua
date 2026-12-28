@@ -128,4 +128,11 @@ return {
         PlaceIds = {12456158615},
         GameIds = {4380294826}
     },
+    {
+        Id = "LastLetter",
+        Name = "Last Letter",
+        Script = "Games/Last Letter/main.lua",
+        PlaceIds = {129866685202296},
+        GameIds = {7983308985}
+    },
 }

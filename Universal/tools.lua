@@ -128,7 +128,8 @@ return function(Dawn, page)
                 return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
             end)
             local name = ok and info and info.Name or ""
-            name = name:gsub("[%c\\/:%*%?\"<>|%[%]]", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+            -- plain ASCII only: emoji and other symbols turn into "?" in Windows file names
+            name = name:gsub("[^%w%s%-_'%.,!&%(%)]", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
             gameName = name:sub(1, 40)
         end
         return gameName
