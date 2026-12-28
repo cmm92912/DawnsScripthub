@@ -135,4 +135,11 @@ return {
         PlaceIds = {129866685202296},
         GameIds = {7983308985}
     },
+    {
+        Id = "Survival",
+        Name = "SURVIVAL",
+        Script = "Games/SURVIVAL/main.lua",
+        PlaceIds = {13977939077},
+        GameIds = {3741075732}
+    },
 }
