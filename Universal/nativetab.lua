@@ -281,33 +281,59 @@ return function(GUI, GuiData, page, Options)
         }
     end
 
+    -- Sort keys are worked out once per sort (never inside the comparator), so a slow or
+    -- failing check can't break the sort halfway.
+    local function UpdateTime(entry)
+        local t = updates.Games and updates.Games[entry.Id]
+        return type(t) == "number" and t or 0
+    end
+
     Resort = function()
-        local mode = nativeSettings.Sort
-        local sorted = {}
-        for _, r in ipairs(rows) do table.insert(sorted, r) end
-        local function nameOf(r) return tostring(r.Entry.Name or r.Entry.Id):lower() end
-        local function loaded(r) return Options.IsLoaded and Options.IsLoaded(r.Entry) and 1 or 0 end
-        local function current(r) return Options.IsCurrentGame and Options.IsCurrentGame(r.Entry) and 1 or 0 end
-        table.sort(sorted, function(a, b)
-            if mode == "ZA" then return nameOf(a) > nameOf(b) end
-            if mode == "Newest" and a.Time ~= b.Time then return a.Time > b.Time end
-            if mode == "Oldest" and a.Time ~= b.Time then return a.Time < b.Time end
-            if mode == "Loaded" and loaded(a) ~= loaded(b) then return loaded(a) > loaded(b) end
-            if mode == "ThisGame" and current(a) ~= current(b) then return current(a) > current(b) end
-            return nameOf(a) < nameOf(b)
+        local ok, err = pcall(function()
+            local mode = nativeSettings.Sort
+            local keyed = {}
+            for _, r in ipairs(rows) do
+                local isLoaded = false
+                local isCurrent = false
+                pcall(function() isLoaded = Options.IsLoaded and Options.IsLoaded(r.Entry) == true end)
+                pcall(function() isCurrent = Options.IsCurrentGame and Options.IsCurrentGame(r.Entry) == true end)
+                table.insert(keyed, {
+                    Row = r,
+                    Name = tostring(r.Entry.Name or r.Entry.Id):lower(),
+                    Time = (r.Time and r.Time > 0) and r.Time or UpdateTime(r.Entry),
+                    Loaded = isLoaded and 1 or 0,
+                    Current = isCurrent and 1 or 0,
+                })
+            end
+            table.sort(keyed, function(a, b)
+                if mode == "ZA" then
+                    if a.Name ~= b.Name then return a.Name > b.Name end
+                elseif mode == "Newest" then
+                    if a.Time ~= b.Time then return a.Time > b.Time end
+                elseif mode == "Oldest" then
+                    if a.Time ~= b.Time then return a.Time < b.Time end
+                elseif mode == "Loaded" then
+                    if a.Loaded ~= b.Loaded then return a.Loaded > b.Loaded end
+                elseif mode == "ThisGame" then
+                    if a.Current ~= b.Current then return a.Current > b.Current end
+                end
+                if a.Name ~= b.Name then return a.Name < b.Name end
+                return tostring(a.Row.Entry.Id) < tostring(b.Row.Entry.Id)
+            end)
+            for i, k in ipairs(keyed) do
+                if k.Row.Frame and k.Row.Frame.Parent then k.Row.Frame.LayoutOrder = i end
+            end
         end)
-        for i, r in ipairs(sorted) do
-            if r.Frame.Parent then r.Frame.LayoutOrder = i end
-        end
+        if not ok then warn("[Scriptbase] Dawn native sort failed: " .. tostring(err)) end
     end
 
     Refresh = function()
+        if Resort then task.defer(Resort) end
         for _, row in ipairs(rows) do
             if not row.Button:IsDestroyed() then
                 local loaded = Options.IsLoaded and Options.IsLoaded(row.Entry)
 
                 row.Button:SetText(loaded and "Reload" or "Load")
-                if Resort and nativeSettings.Sort == "Loaded" then task.defer(Resort) end
 
                 local showUnload = loaded and Options.Unload ~= nil
                 pcall(function() row.Unload:GetInstance().Visible = showUnload end)
