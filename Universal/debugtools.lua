@@ -155,11 +155,14 @@ return function(Dawn, tools)
 
     local hooks = {} -- namecall listeners: function(self, method, args, n) -> blockResult? (true = block)
 
+    local HOOKED_METHODS = {FireServer = true, InvokeServer = true, Fire = true, Invoke = true, Kick = true, kick = true}
+
     if type(hookmetamethod) == "function" then
         local old
         old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             if alive and #hooks > 0 and not checkcaller() then
                 local method = getnamecallmethod()
+                if not HOOKED_METHODS[method] then return old(self, ...) end
                 local n = select("#", ...)
                 local args = {...}
                 for _, h in ipairs(hooks) do

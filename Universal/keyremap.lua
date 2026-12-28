@@ -77,8 +77,21 @@ return function(Dawn, parent, order)
 
     -- Is this a function the game wrote (not executor code like Dawn's)?
     local isExec = isexecutorclosure or is_synapse_function or isourclosure or checkclosure
+    -- Game scripts' functions report their script's path as their source; executor code
+    -- (Dawn included) doesn't. Both checks have to agree before a connection is touched.
+    local GAME_ROOTS = {"Players.", "ReplicatedFirst", "ReplicatedStorage", "StarterPlayer", "StarterGui", "Workspace", "Chat"}
+    local function FromGameScript(fn)
+        local ok, src = pcall(debug.info, fn, "s")
+        if not ok or type(src) ~= "string" then return false end
+        for _, root in ipairs(GAME_ROOTS) do
+            if src:sub(1, #root) == root then return true end
+        end
+        return false
+    end
+
     local function IsGame(fn)
         if type(fn) ~= "function" then return false end
+        if not FromGameScript(fn) then return false end
         if isExec then
             local ok, res = pcall(isExec, fn)
             return ok and not res

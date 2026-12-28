@@ -189,6 +189,19 @@ local Saved = nil
 local Dawn = nil
 local previous = Env[GLOBAL_NAME]
 
+-- Crash protection (Universal/watchdog.lua): one copy per session, on its own thread.
+-- A reload is expected, so the old copy going quiet isn't treated as a crash.
+local Watchdog = nil
+do
+    local ok, result = pcall(Fetch, "Universal/watchdog.lua")
+    if ok and type(result) == "table" then
+        Watchdog = result
+        pcall(Watchdog.ExpectReload, 25)
+    else
+        warn("[Scriptbase] Crash protection didn't load: " .. tostring(result))
+    end
+end
+
 if type(previous) == "table" then
     if type(previous.Export) == "function" then
         local ok, state = pcall(previous.Export)
@@ -340,6 +353,8 @@ local function DestroyCopy()
     end
 
     destroyed = true
+
+    if Watchdog then pcall(Watchdog.Detach) end
 
     -- Switch every module off first, so nothing keeps running.
     if Modules then
@@ -642,16 +657,20 @@ do
 
     pcall(RunService.UnbindFromRenderStep, RunService, BIND)
     RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value + 1, function()
-        local open = GuiData.Screen:IsVisible()
-        modal.Visible = open
-        if open then
-            if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
-                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        pcall(function()
+            local open = GuiData.Screen:IsVisible()
+            -- Holding right-click turns the camera: let the camera lock the mouse for that.
+            local turning = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+            modal.Visible = open and not turning
+            if open and not turning then
+                if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+                    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+                end
+                if not UserInputService.MouseIconEnabled then
+                    UserInputService.MouseIconEnabled = true
+                end
             end
-            if not UserInputService.MouseIconEnabled then
-                UserInputService.MouseIconEnabled = true
-            end
-        end
+        end)
     end)
 
     ModuleCleanup:Add(function()
@@ -1096,6 +1115,39 @@ local function AutoLoadGame(entry)
             end
         end)
     end
+end
+
+-- Heartbeat for the watchdog: every frame the menu checks itself (screen, layout, its own
+-- input connection) and only then says it's alive.
+if Watchdog then
+    local RunService = game:GetService("RunService")
+    local UserInputService = game:GetService("UserInputService")
+    local probe = UserInputService.InputBegan:Connect(function() end)
+
+    local function Healthy()
+        GuiData.Screen:IsVisible()
+        layout:GetCurrentSide()
+        assert(probe.Connected, "input probe disconnected")
+        return true
+    end
+
+    local beat = RunService.Heartbeat:Connect(function()
+        if not destroyed and pcall(Healthy) then
+            Watchdog.Beat()
+        end
+    end)
+
+    ModuleCleanup:Add(function()
+        beat:Disconnect()
+        probe:Disconnect()
+    end)
+
+    pcall(Watchdog.Attach, {
+        Style = Style,
+        Hide = function() GuiData.Screen:Hide() end,
+        Destroy = DestroyCopy,
+        ScreenInstance = GuiData.Screen:GetInstance()
+    })
 end
 
 if autoReason and not Saved then
