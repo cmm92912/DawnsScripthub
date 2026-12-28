@@ -667,6 +667,9 @@ do
 
     pcall(RunService.UnbindFromRenderStep, RunService, BIND)
     local guard = Watchdog and Watchdog.Guard or function(_, fn) return fn end
+    local savedIcons = nil
+    local mouse = nil
+    pcall(function() mouse = game:GetService("Players").LocalPlayer:GetMouse() end)
     RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value + 1, guard("Mouse unlock (main.lua)", function()
         do
             local open = GuiData.Screen:IsVisible()
@@ -681,11 +684,37 @@ do
                     UserInputService.MouseIconEnabled = true
                 end
             end
+
+            -- Custom cursors (Dead Rails and others swap in an invisible / crosshair image):
+            -- show Roblox's normal cursor while the menu is open, give theirs back when it closes.
+            if open then
+                if not savedIcons then
+                    savedIcons = {Uis = UserInputService.MouseIcon, Mouse = mouse and mouse.Icon or ""}
+                end
+                if UserInputService.MouseIcon ~= "" then
+                    savedIcons.Uis = UserInputService.MouseIcon -- the game changed it: keep its newest
+                    UserInputService.MouseIcon = ""
+                end
+                if mouse and mouse.Icon ~= "" then
+                    savedIcons.Mouse = mouse.Icon
+                    mouse.Icon = ""
+                end
+            elseif savedIcons then
+                if UserInputService.MouseIcon == "" then UserInputService.MouseIcon = savedIcons.Uis end
+                if mouse and mouse.Icon == "" then mouse.Icon = savedIcons.Mouse end
+                savedIcons = nil
+            end
         end
     end))
 
     ModuleCleanup:Add(function()
         pcall(RunService.UnbindFromRenderStep, RunService, BIND)
+        if savedIcons then
+            pcall(function()
+                UserInputService.MouseIcon = savedIcons.Uis
+                if mouse then mouse.Icon = savedIcons.Mouse end
+            end)
+        end
     end)
 end
 
