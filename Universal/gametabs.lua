@@ -145,6 +145,14 @@ return function(GUI, GuiData, layout, Options)
 
         nextOrder = math.max(nextOrder, order + 1)
 
+        -- The game you're in sits between Universal (0) and Other (50); others start at 100.
+        if Options.IsNative and Options.IsNative(id) then
+            order = 10
+        elseif order < FIRST_GAME_ORDER then
+            order = nextOrder
+            nextOrder = nextOrder + 1
+        end
+
         -- Replacing a loaded game: its modules that were on come back on.
         local reenable = {}
 

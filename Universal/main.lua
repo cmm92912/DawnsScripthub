@@ -431,7 +431,7 @@ GuiData.Layout = layout
 
 -- Game tabs go between these two (orders 100 and up).
 layout:AddSide("Universal", "Universal", 0)
-layout:AddSide("Other", "Other", 1000)
+layout:AddSide("Other", "Other", 50) -- after Universal and this game's own tab, before other games
 
 local function Placeholder(page, text)
     local label = Instance.new("TextLabel")
@@ -780,6 +780,16 @@ Games = CreateGameTabs(GUI, GuiData, layout, {
     Style = Style,
     Keybinds = Keybinds,
     Tracker = Tracker,
+
+    -- The tab for the game you're in goes between Universal and Other.
+    IsNative = function(id)
+        for _, entry in ipairs(GameList) do
+            if entry.Id == id then
+                return IsCurrentGame(entry)
+            end
+        end
+        return false
+    end,
 
     OnChanged = function()
         for _, listener in ipairs(changeListeners) do

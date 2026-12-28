@@ -127,9 +127,10 @@ return function(GUI, GuiData, Style)
 
         function tab.Update()
             stroke.Color = tab.Selected and selectedColor or outline
-            label.TextTransparency = tab.Selected and 0 or 0.3
+            local base = tab.Selected and 0 or 0.3
+            label.TextTransparency = 1 - (1 - base) * (tab.Alpha or 1)
 
-            if tab.Hovered and not tab.Selected then
+            if tab.Hovered and not tab.Selected and (tab.Alpha or 1) > 0.5 then
                 body.BackgroundColor3 = fill:Lerp(white, 0.08)
             else
                 body.BackgroundColor3 = fill
@@ -369,96 +370,84 @@ return function(GUI, GuiData, Style)
 
     local sideTabsVisible = true
 
-    -- Scrolling: tabs that don't fit along the panel are hidden, and the strip scrolls
-    -- (mouse wheel over a tab, or the arrow buttons that show up when there's more).
-    local sideScroll = 0
+    -- Scrolling: the tab strips scroll smoothly with the mouse wheel (over any tab), and tabs
+    -- fade out near the ends of the strip instead of being cut off.
+    local FADE = 36          -- px over which a tab fades at a strip's end
+    local WHEEL_STEP = 70    -- px per wheel notch
+    local SMOOTH = 14        -- higher = snappier
+    local END_GAP = 10       -- room left at the far end of a strip
+
+    local sideScroll, sideTarget = 0, 0
     local Refresh
 
-    local function ArrowButton(text)
-        local b = Instance.new("TextButton")
-        b.Name = "TabScroll"
-        b.AutoButtonColor = false
-        b.Text = text
-        b.TextSize = 14
-        b.Font = Enum.Font.GothamBold
-        b.TextColor3 = textColor
-        b.BackgroundColor3 = fill
-        b.BackgroundTransparency = fillTransparency
-        b.BorderSizePixel = 0
-        b.Visible = false
-        b.ZIndex = 5
-        fills[b] = true
-        AddCorner(b, 6)
-        AddStroke(b, outline, 1)
-        b.Parent = panel
-        return b
+    local function TopRegion()
+        return TAB_MARGIN, math.max(TAB_MARGIN + TAB_WIDTH, panel.AbsoluteSize.X - END_GAP)
     end
 
-    local ARROW = 22
-    local topLeft, topRight = ArrowButton("<"), ArrowButton(">")
-    local sideUp, sideDown = ArrowButton("^"), ArrowButton("v")
-    topLeft.Size = UDim2.fromOffset(ARROW, TAB_HEIGHT - 6)
-    topRight.Size = UDim2.fromOffset(ARROW, TAB_HEIGHT - 6)
-    topLeft.Position = UDim2.fromOffset(2, -TAB_HEIGHT + 2)
-    topRight.AnchorPoint = Vector2.new(1, 0)
-    topRight.Position = UDim2.new(1, -2, 0, -TAB_HEIGHT + 2)
-    sideUp.Size = UDim2.fromOffset(SIDE_WIDTH - 20, ARROW - 4)
-    sideDown.Size = UDim2.fromOffset(SIDE_WIDTH - 20, ARROW - 4)
-    sideUp.Position = UDim2.new(1, PANEL_STROKE + 10, 0, 1)
-    sideDown.AnchorPoint = Vector2.new(0, 1)
-    sideDown.Position = UDim2.new(1, PANEL_STROKE + 10, 1, -1)
-
-    local function TopFits()
-        local width = panel.AbsoluteSize.X
-        return math.max(1, math.floor((width - TAB_MARGIN - ARROW - 6 + TAB_GAP) / (TAB_WIDTH + TAB_GAP)))
+    local function SideRegion()
+        return SIDE_TOP, math.max(SIDE_TOP + SIDE_HEIGHT, panel.AbsoluteSize.Y - END_GAP)
     end
 
-    local function SideFits()
-        local height = panel.AbsoluteSize.Y
-        return math.max(1, math.floor((height - SIDE_TOP - ARROW + SIDE_GAP) / (SIDE_HEIGHT + SIDE_GAP)))
+    local function VisibleSideCount()
+        local n = 0
+        for _, id in ipairs(sideOrder) do if not sides[id].Hidden then n = n + 1 end end
+        return n
     end
 
-    local function ScrollTop(delta)
+    local function TopMax(side)
+        local first, last = TopRegion()
+        local length = #side.TopOrder * (TAB_WIDTH + TAB_GAP) - TAB_GAP
+        return math.max(0, length - (last - first))
+    end
+
+    local function SideMax()
+        local first, last = SideRegion()
+        local length = VisibleSideCount() * (SIDE_HEIGHT + SIDE_GAP) - SIDE_GAP
+        return math.max(0, length - (last - first))
+    end
+
+    local function ScrollTop(notches)
         local side = sides[currentSide]
         if not side then return end
-        local maxScroll = math.max(0, #side.TopOrder - TopFits())
-        side.TopScroll = math.clamp((side.TopScroll or 0) + delta, 0, maxScroll)
-        Refresh()
+        side.TopTarget = math.clamp((side.TopTarget or 0) + notches * WHEEL_STEP, 0, TopMax(side))
     end
 
-    local function ScrollSide(delta)
-        local count = 0
-        for _, id in ipairs(sideOrder) do if not sides[id].Hidden then count = count + 1 end end
-        sideScroll = math.clamp(sideScroll + delta, 0, math.max(0, count - SideFits()))
-        Refresh()
+    local function ScrollSide(notches)
+        sideTarget = math.clamp(sideTarget + notches * WHEEL_STEP, 0, SideMax())
     end
 
-    topLeft.Activated:Connect(function() ScrollTop(-1) end)
-    topRight.Activated:Connect(function() ScrollTop(1) end)
-    sideUp.Activated:Connect(function() ScrollSide(-1) end)
-    sideDown.Activated:Connect(function() ScrollSide(1) end)
+    -- How visible a tab is (0-1) from where it sits in its strip.
+    local function EdgeAlpha(pos, size, first, last)
+        local fromStart = (pos - first) / FADE + 1
+        local fromEnd = (last - (pos + size)) / FADE + 1
+        return math.clamp(math.min(fromStart, fromEnd), 0, 1)
+    end
+
+    local function SetAlpha(tab, alpha)
+        tab.Alpha = alpha
+        tab.Wrapper.Visible = tab.Wrapper.Visible and alpha > 0.01
+        tab.Body.BackgroundTransparency = 1 - (1 - fillTransparency) * alpha
+        tab.Stroke.Transparency = 1 - (1 - strokeTransparency) * alpha
+        tab.Update()
+    end
 
     Refresh = function()
-        local topFits, sideFits = TopFits(), SideFits()
-
-        local visibleSides = 0
-        for _, sideId in ipairs(sideOrder) do
-            if not sides[sideId].Hidden then visibleSides = visibleSides + 1 end
-        end
-        sideScroll = math.clamp(sideScroll, 0, math.max(0, visibleSides - sideFits))
+        local tFirst, tLast = TopRegion()
+        local sFirst, sLast = SideRegion()
+        sideTarget = math.clamp(sideTarget, 0, SideMax())
+        sideScroll = math.clamp(sideScroll, 0, math.max(SideMax(), sideScroll))
 
         local shown = 0
 
         for _, sideId in ipairs(sideOrder) do
             local side = sides[sideId]
             local active = sideId == currentSide
-            local inView = true
+            local alpha = 1
 
             -- Hidden sides (Settings) have no tab of their own on the right.
             if not side.Hidden then
-                local slot = shown - sideScroll
-                side.Tab.Y = SIDE_TOP + slot * (SIDE_HEIGHT + SIDE_GAP)
-                inView = slot >= 0 and slot < sideFits
+                side.Tab.Y = SIDE_TOP + shown * (SIDE_HEIGHT + SIDE_GAP) - sideScroll
+                alpha = EdgeAlpha(side.Tab.Y, SIDE_HEIGHT, sFirst, sLast)
                 shown = shown + 1
             else
                 side.Tab.Y = SIDE_TOP
@@ -467,38 +456,57 @@ return function(GUI, GuiData, Style)
             side.Tab.Selected = active
             side.Tab.OnScroll = ScrollSide
             ApplySide(side.Tab)
-            side.Tab.Wrapper.Visible = sideTabsVisible and not side.Hidden and inView
+            side.Tab.Wrapper.Visible = sideTabsVisible and not side.Hidden
+            SetAlpha(side.Tab, alpha)
 
-            local topScroll = math.clamp(side.TopScroll or 0, 0, math.max(0, #side.TopOrder - topFits))
-            side.TopScroll = topScroll
+            side.TopTarget = math.clamp(side.TopTarget or 0, 0, TopMax(side))
+            side.TopScroll = side.TopScroll or 0
 
             for index, topId in ipairs(side.TopOrder) do
                 local top = side.Tops[topId]
                 local selected = active and topId == side.SelectedTop
-                local slot = index - 1 - topScroll
 
-                top.Tab.X = TAB_MARGIN + slot * (TAB_WIDTH + TAB_GAP)
-                top.Tab.Wrapper.Visible = active and slot >= 0 and slot < topFits
+                top.Tab.X = TAB_MARGIN + (index - 1) * (TAB_WIDTH + TAB_GAP) - side.TopScroll
                 top.Tab.Selected = selected
                 top.Tab.OnScroll = ScrollTop
                 ApplyTop(top.Tab)
+                top.Tab.Wrapper.Visible = active
+                SetAlpha(top.Tab, EdgeAlpha(top.Tab.X, TAB_WIDTH, tFirst, tLast))
 
                 top.Page.Root.Visible = selected
             end
+        end
+    end
 
-            if active then
-                topLeft.Visible = topScroll > 0
-                topRight.Visible = topScroll < #side.TopOrder - topFits
+    -- Glide the strips toward where they were scrolled to.
+    local RunService = game:GetService("RunService")
+    local glide = RunService.RenderStepped:Connect(function(dt)
+        local moved = false
+        local k = 1 - math.exp(-SMOOTH * dt)
+
+        if math.abs(sideTarget - sideScroll) > 0.3 then
+            sideScroll = sideScroll + (sideTarget - sideScroll) * k
+            moved = true
+        elseif sideScroll ~= sideTarget then
+            sideScroll = sideTarget
+            moved = true
+        end
+
+        local side = sides[currentSide]
+        if side and side.TopTarget then
+            local cur = side.TopScroll or 0
+            if math.abs(side.TopTarget - cur) > 0.3 then
+                side.TopScroll = cur + (side.TopTarget - cur) * k
+                moved = true
+            elseif cur ~= side.TopTarget then
+                side.TopScroll = side.TopTarget
+                moved = true
             end
         end
 
-        if not currentSide or not sides[currentSide] then
-            topLeft.Visible, topRight.Visible = false, false
-        end
-
-        sideUp.Visible = sideTabsVisible and sideScroll > 0
-        sideDown.Visible = sideTabsVisible and sideScroll < visibleSides - sideFits
-    end
+        if moved then Refresh() end
+    end)
+    panel.Destroying:Connect(function() glide:Disconnect() end)
 
     panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() Refresh() end)
 
@@ -585,9 +593,11 @@ return function(GUI, GuiData, Style)
                 if sid == id then break end
                 if not sides[sid].Hidden then slot = slot + 1 end
             end
-            local fits = SideFits()
-            if slot < sideScroll then sideScroll = slot
-            elseif slot >= sideScroll + fits then sideScroll = slot - fits + 1 end
+            local first, last = SideRegion()
+            local pos = slot * (SIDE_HEIGHT + SIDE_GAP)
+            if pos < sideTarget then sideTarget = pos
+            elseif pos + SIDE_HEIGHT > sideTarget + (last - first) then sideTarget = pos + SIDE_HEIGHT - (last - first) end
+            sideTarget = math.clamp(sideTarget, 0, SideMax())
         end
 
         Refresh()
@@ -602,10 +612,12 @@ return function(GUI, GuiData, Style)
 
         local index = table.find(side.TopOrder, id)
         if index then
-            local fits = TopFits()
-            local scroll = side.TopScroll or 0
-            if index - 1 < scroll then side.TopScroll = index - 1
-            elseif index - 1 >= scroll + fits then side.TopScroll = index - fits end
+            local first, last = TopRegion()
+            local pos = (index - 1) * (TAB_WIDTH + TAB_GAP)
+            local target = side.TopTarget or 0
+            if pos < target then target = pos
+            elseif pos + TAB_WIDTH > target + (last - first) then target = pos + TAB_WIDTH - (last - first) end
+            side.TopTarget = math.clamp(target, 0, TopMax(side))
         end
 
         Refresh()
@@ -693,6 +705,8 @@ return function(GUI, GuiData, Style)
         for object in pairs(fills) do
             object.BackgroundTransparency = transparency
         end
+
+        Refresh() -- re-apply the edge fades
     end
 
     -- Side tab ids from top to bottom.

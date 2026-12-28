@@ -109,6 +109,37 @@ return function(GUI, GuiData, page, Options)
     })
 
     local RefreshTimes
+    local Resort
+
+    -- Sorting (saved). Alphabetical ignores case.
+    if type(nativeSettings.Sort) ~= "string" then nativeSettings.Sort = "AZ" end
+    local sortRow = Instance.new("Frame")
+    sortRow.Name = "Sort"
+    sortRow.BackgroundTransparency = 1
+    sortRow.Size = UDim2.new(1, -RIGHT_GAP, 0, 34)
+    sortRow.LayoutOrder = -3
+    sortRow.Parent = frame
+    local sortLabel = NewLabel(sortRow, "Sort by", 14)
+    sortLabel.Size = UDim2.new(0.35, 0, 1, 0)
+    local sortDropdown = GUI.CreateWidget("Dropdown", sortRow, {
+        Name = "SortDropdown",
+        Options = {
+            {Text = "Name (A-Z)", Value = "AZ"},
+            {Text = "Name (Z-A)", Value = "ZA"},
+            {Text = "Last updated (newest first)", Value = "Newest"},
+            {Text = "Last updated (oldest first)", Value = "Oldest"},
+            {Text = "Loaded first", Value = "Loaded"},
+            {Text = "This game first", Value = "ThisGame"},
+        },
+        Value = nativeSettings.Sort,
+        Position = UDim2.fromScale(0.35, 0),
+        Size = UDim2.new(0.65, 0, 1, 0)
+    })
+    sortDropdown.OnChanged:Connect(function(value)
+        nativeSettings.Sort = value
+        if config then config.Save() end
+        if Resort then Resort() end
+    end)
 
     shortSwitch.OnChanged:Connect(function(value)
         nativeSettings.ShortTimes = value == true
@@ -178,6 +209,8 @@ return function(GUI, GuiData, page, Options)
         task.spawn(function()
             updatedTime = FromUnix(updates.Games and updates.Games[entry.Id]) or (folder and FetchUpdated(folder))
             if updated.Parent then updated.Text = UpdatedText(updatedTime) end
+            if rows[index] then rows[index].Time = updatedTime and updatedTime.UnixTimestamp or 0 end
+            if Resort then Resort() end
         end)
 
         local button = GUI.CreateWidget("Button", row, {
@@ -242,8 +275,30 @@ return function(GUI, GuiData, page, Options)
             Entry = entry,
             Button = button,
             Unload = unload,
-            Labels = {name, updated}
+            Labels = {name, updated},
+            Frame = row,
+            Time = 0
         }
+    end
+
+    Resort = function()
+        local mode = nativeSettings.Sort
+        local sorted = {}
+        for _, r in ipairs(rows) do table.insert(sorted, r) end
+        local function nameOf(r) return tostring(r.Entry.Name or r.Entry.Id):lower() end
+        local function loaded(r) return Options.IsLoaded and Options.IsLoaded(r.Entry) and 1 or 0 end
+        local function current(r) return Options.IsCurrentGame and Options.IsCurrentGame(r.Entry) and 1 or 0 end
+        table.sort(sorted, function(a, b)
+            if mode == "ZA" then return nameOf(a) > nameOf(b) end
+            if mode == "Newest" and a.Time ~= b.Time then return a.Time > b.Time end
+            if mode == "Oldest" and a.Time ~= b.Time then return a.Time < b.Time end
+            if mode == "Loaded" and loaded(a) ~= loaded(b) then return loaded(a) > loaded(b) end
+            if mode == "ThisGame" and current(a) ~= current(b) then return current(a) > current(b) end
+            return nameOf(a) < nameOf(b)
+        end)
+        for i, r in ipairs(sorted) do
+            if r.Frame.Parent then r.Frame.LayoutOrder = i end
+        end
     end
 
     Refresh = function()
@@ -252,6 +307,7 @@ return function(GUI, GuiData, page, Options)
                 local loaded = Options.IsLoaded and Options.IsLoaded(row.Entry)
 
                 row.Button:SetText(loaded and "Reload" or "Load")
+                if Resort and nativeSettings.Sort == "Loaded" then task.defer(Resort) end
 
                 local showUnload = loaded and Options.Unload ~= nil
                 pcall(function() row.Unload:GetInstance().Visible = showUnload end)
@@ -264,6 +320,7 @@ return function(GUI, GuiData, page, Options)
     end
 
     Refresh()
+    Resort()
 
     -- Keep the "x ago" parts current (every second, since it goes down to seconds).
     RefreshTimes = function()
