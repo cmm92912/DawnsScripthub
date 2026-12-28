@@ -2173,6 +2173,142 @@ return function(tab)
         end
     end)
 
+    -- Kill aura (test) -------------------------------------------------------------------------
+    -- Shots are decided by the client (Shoot carries the humanoids hit), so this aims each shot at a
+    -- zombie's head and reports it as hit. Respects each gun's fire delay and the server's ammo
+    -- (ServerWeaponState). Options to test:
+    --   Use every gun you carry: fires guns from your backpack too; while one reloads, the next fires.
+    --   Backdate shots: sends shots stamped just before the gun's reload started (does the server
+    --   check the stamp or the moment it gets the shot?).
+    ui.Defaults(settings, {KillAura = false, KillAuraRange = 200, KillAuraHead = true, KillAuraAllGuns = false,
+        KillAuraBackdate = false, KillAuraVisible = false})
+
+    local ENEMY_FOLDERS = {"RuntimeEnemies", "NightEnemies"}
+    local reloadStarted = {} -- [gun] = server time the reload was sent
+    local lastAuraShot = {}  -- [gun] = os.clock()
+
+    local function Remote(name)
+        local r = ReplicatedStorage:FindFirstChild("Remotes")
+        r = r and r:FindFirstChild("Weapon")
+        return r and r:FindFirstChild(name)
+    end
+
+    local function ServerAmmo(gun)
+        local v = GunValue(gun, "ServerWeaponState", "CurrentAmmo")
+        if v == nil then v = GunValue(gun, "ClientWeaponState", "CurrentAmmo") end
+        return v or 0
+    end
+
+    local function ServerReloading(gun)
+        local v = GunValue(gun, "ServerWeaponState", "IsReloading")
+        if v == nil then v = GunValue(gun, "ClientWeaponState", "IsReloading") end
+        return v == true
+    end
+
+    local function MyGuns()
+        local guns = {}
+        local held = HeldGun()
+        if held then table.insert(guns, held) end
+        if settings.KillAuraAllGuns then
+            local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+            for _, tool in ipairs(backpack and backpack:GetChildren() or {}) do
+                if tool:IsA("Tool") and tool:FindFirstChild("ServerWeaponState") and GunValue(tool, "WeaponConfiguration", "WeaponType") == "Gun" then
+                    table.insert(guns, tool)
+                end
+            end
+        end
+        return guns
+    end
+
+    local function Targets(origin)
+        local list = {}
+        for _, folderName in ipairs(ENEMY_FOLDERS) do
+            local folder = Workspace:FindFirstChild(folderName)
+            for _, model in ipairs(folder and folder:GetChildren() or {}) do
+                local hum = model:FindFirstChildOfClass("Humanoid")
+                local part = settings.KillAuraHead and model:FindFirstChild("Head") or model.PrimaryPart or model:FindFirstChild("HumanoidRootPart")
+                if hum and part and hum.Health > 0 then
+                    local d = (part.Position - origin).Magnitude
+                    if d <= settings.KillAuraRange then
+                        table.insert(list, {Hum = hum, Part = part, Dist = d, Model = model})
+                    end
+                end
+            end
+        end
+        table.sort(list, function(a, b) return a.Dist < b.Dist end)
+        return list
+    end
+
+    local function Visible(origin, target)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {LocalPlayer.Character, target.Model}
+        return Workspace:Raycast(origin, target.Part.Position - origin, params) == nil
+    end
+
+    local function AuraReload(gun)
+        local now = Workspace:GetServerTimeNow()
+        reloadStarted[gun] = now
+        local wc = WC()
+        if gun.Parent == LocalPlayer.Character and wc then
+            pcall(wc.ReloadGun, gun)
+        else
+            local reload = Remote("Reload")
+            if reload then reload:FireServer(now, gun) end
+        end
+    end
+
+    local auraShots = 0
+    task.spawn(function()
+        while gunsAlive do
+            task.wait(0.05)
+            if settings.KillAura then
+                pcall(function()
+                    local char = LocalPlayer.Character
+                    local head = char and char:FindFirstChild("Head")
+                    local shoot = Remote("Shoot")
+                    if not head or not shoot then return end
+                    local origin = head.Position
+                    local targets = Targets(origin)
+                    if settings.KillAuraVisible then
+                        local seen = {}
+                        for _, t in ipairs(targets) do if Visible(origin, t) then table.insert(seen, t) end end
+                        targets = seen
+                    end
+                    if #targets == 0 then return end
+
+                    for _, gun in ipairs(MyGuns()) do
+                        local ammo = ServerAmmo(gun)
+                        local reloading = ServerReloading(gun)
+                        local delay = (GunValue(gun, "WeaponConfiguration", "FireDelay") or 0.3) + 0.03
+                        if ammo <= 0 and not reloading then
+                            AuraReload(gun)
+                        elseif ammo > 0 and (not reloading or settings.KillAuraBackdate)
+                            and os.clock() - (lastAuraShot[gun] or 0) >= delay then
+                            local target = targets[1]
+                            local now = Workspace:GetServerTimeNow()
+                            local stamp = now
+                            if reloading and settings.KillAuraBackdate and reloadStarted[gun] then
+                                stamp = reloadStarted[gun] - 0.05
+                            end
+                            local pellets = GunValue(gun, "WeaponConfiguration", "PelletsPerBullet") or 1
+                            local hits = {}
+                            for i = 1, math.max(1, pellets) do hits[tostring(i)] = target.Hum end
+                            lastAuraShot[gun] = os.clock()
+                            shoot:FireServer(stamp, gun, CFrame.new(origin, target.Part.Position), hits)
+                            auraShots = auraShots + 1
+                            -- keep the game's own ammo counter in step for the held gun
+                            local clientAmmo = gun:FindFirstChild("ClientWeaponState") and gun.ClientWeaponState:FindFirstChild("CurrentAmmo")
+                            if clientAmmo and clientAmmo.Value > 0 then clientAmmo.Value = clientAmmo.Value - 1 end
+                            table.remove(targets, 1)
+                            if #targets == 0 then targets = {target} end
+                        end
+                    end
+                end)
+            end
+        end
+    end)
+
     local gunSection = ui.Section(list, "Guns", 7, "DeadRails.Guns", true)
     ui.Toggle(gunSection, "Auto reload when empty (no click needed)", settings, "AutoReloadEmpty", 1, Save)
     ui.Toggle(gunSection, "Auto reload when you stop shooting", settings, "AutoReloadIdle", 2, Save)
@@ -2186,7 +2322,22 @@ return function(tab)
     end)
     ui.Slider(gunSection, "Faster reload multiplier (lower = faster)", settings, "FastReloadMult", 8, {Min = 0.1, Max = 1, Step = 0.05}, Save)
 
-    local acSection = ui.Section(list, "Anti-cheat tests", 8, "DeadRails.AntiCheat", true)
+    local auraSection = ui.Section(list, "Kill aura (test)", 8, "DeadRails.KillAura", true)
+    ui.Toggle(auraSection, "Kill aura (shoots zombies in range for you, reloads by itself)", settings, "KillAura", 1, Save)
+    ui.Slider(auraSection, "Range (studs, guns reach 500)", settings, "KillAuraRange", 2, {Min = 25, Max = 500, Step = 25}, Save)
+    ui.Toggle(auraSection, "Aim for the head", settings, "KillAuraHead", 3, Save)
+    ui.Toggle(auraSection, "Only zombies with nothing in the way", settings, "KillAuraVisible", 4, Save)
+    ui.Toggle(auraSection, "TEST: use every gun you carry (fires from your backpack, no holding needed)", settings, "KillAuraAllGuns", 5, Save)
+    ui.Toggle(auraSection, "TEST: backdate shots while a gun reloads (reload bypass attempt)", settings, "KillAuraBackdate", 6, Save)
+    local auraStatus = ui.Label(auraSection, "", 7, {Faded = true})
+    task.spawn(function()
+        while gunsAlive do
+            task.wait(1)
+            if auraStatus.Parent then auraStatus.Text = ("Shots sent: %d (watch the zombies' health to see what lands)"):format(auraShots) end
+        end
+    end)
+
+    local acSection = ui.Section(list, "Anti-cheat tests", 9, "DeadRails.AntiCheat", true)
 
     local function Remote(path)
         local node = ReplicatedStorage
