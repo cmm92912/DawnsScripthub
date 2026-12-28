@@ -156,6 +156,7 @@ local BuildTeleport = Fetch("Universal/teleport.lua")
 local BuildTools = Fetch("Universal/tools.lua")
 local BuildServers = Fetch("Universal/servers.lua")
 local BuildAutoLoad = Fetch("Universal/autoload.lua")
+local BuildKeyRemap = Fetch("Universal/keyremap.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -985,6 +986,17 @@ Dawn.AutoLoad = BuildAutoLoad(Dawn, universalMain.Frame, 3, {
         table.insert(changeListeners, listener)
     end
 })
+
+-- Universal > Main > Game key remap (per game; never touches Dawn's keybinds or typing).
+do
+    local ok, remap = pcall(BuildKeyRemap, Dawn, universalMain.Frame, 4)
+    if ok and remap then
+        Dawn.KeyRemap = remap
+        ModuleCleanup:Add(function() remap.Destroy() end)
+    elseif not ok then
+        Log("Error", "Key remap failed to load: " .. tostring(remap))
+    end
+end
 
 -- Bring back what the previous copy had
 
