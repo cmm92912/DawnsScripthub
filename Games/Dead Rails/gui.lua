@@ -2062,7 +2062,131 @@ return function(tab)
     if settings.AlwaysSprint == nil then settings.AlwaysSprint = false end
     if settings.SprintSpeed == nil or settings.SprintSpeed == 19 then settings.SprintSpeed = 30 end
 
-    local acSection = ui.Section(list, "Anti-cheat tests", 7, "DeadRails.AntiCheat", true)
+    -- Guns ------------------------------------------------------------------------------------
+    -- From the game's WeaponController (ReplicatedStorage.Client.Game.Controllers.WeaponController),
+    -- found with getgc. The server owns ammo and reload state (it ignores shots while it's
+    -- reloading), so these use the game's own functions:
+    --   Auto reload       calls the game's ReloadGun on the held gun (when empty, or after a pause)
+    --   Fire through      PartialReload guns (revolvers, shotguns...) load one round at a time; the
+    --   reload            game already lets a click cancel that reload (it sends a no-hit "cancel" shot).
+    --                     This makes that click also fire a real shot right after.
+    --   Faster reload     TEST: lowers the ReloadDurationMultiplier attribute on your side only.
+    ui.Defaults(settings, {AutoReloadEmpty = false, AutoReloadIdle = false, AutoReloadIdleSecs = 1.5,
+        AutoReloadBelow = 50, FireThroughReload = false, FastReloadTest = false, FastReloadMult = 0.5})
+
+    local weaponController
+    local function WC()
+        if weaponController then return weaponController end
+        if type(getgc) ~= "function" then return nil end
+        for _, t in ipairs(getgc(true)) do
+            if type(t) == "table" and rawget(t, "ReloadGun") and rawget(t, "cancelReload") and rawget(t, "_fireSingleBullet") then
+                weaponController = t
+                break
+            end
+        end
+        return weaponController
+    end
+
+    local function HeldGun()
+        local char = LocalPlayer.Character
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        if tool and tool:FindFirstChild("ClientWeaponState") and tool:FindFirstChild("WeaponConfiguration") then
+            return tool
+        end
+        return nil
+    end
+
+    local function GunValue(gun, folder, name)
+        local f = gun:FindFirstChild(folder)
+        local v = f and f:FindFirstChild(name)
+        return v and v.Value
+    end
+
+    local lastShot = 0
+    local gunsAlive = true
+    local UserInputService = game:GetService("UserInputService")
+    tab:Add(function() gunsAlive = false end)
+
+    -- Fire through reload: wrap the game's single-bullet fire.
+    local originalFire
+    local function InstallFireHook()
+        local wc = WC()
+        if not wc or originalFire then return end
+        originalFire = wc._fireSingleBullet
+        -- the game's "already sent a cancel shot for this reload" table (upvalue u7)
+        local cancelSent
+        pcall(function()
+            -- upvalue order: camera, Camera, UserInputService, u1, u6, WeaponController, u7
+            local v = debug.getupvalue(originalFire, 7)
+            if type(v) == "table" then cancelSent = v end
+        end)
+
+        wc._fireSingleBullet = function(gun, isBurst, options, ...)
+            lastShot = os.clock()
+            local reloading = GunValue(gun, "ClientWeaponState", "IsReloading")
+            local partial = GunValue(gun, "WeaponConfiguration", "PartialReload")
+            local ammo = GunValue(gun, "ClientWeaponState", "CurrentAmmo") or 0
+            if settings.FireThroughReload and reloading and partial and not isBurst and ammo > 0 then
+                originalFire(gun, isBurst, options, ...) -- the game's cancel shot
+                if type(cancelSent) == "table" then cancelSent[gun] = nil end
+                pcall(wc.cancelReload, gun)
+                return originalFire(gun, isBurst, options, ...) -- the real shot
+            end
+            return originalFire(gun, isBurst, options, ...)
+        end
+    end
+
+    tab:Add(function()
+        if weaponController and originalFire then weaponController._fireSingleBullet = originalFire end
+    end)
+
+    -- Auto reload loop.
+    task.spawn(function()
+        while gunsAlive do
+            task.wait(0.15)
+            if settings.FireThroughReload then pcall(InstallFireHook) end
+            if settings.AutoReloadEmpty or settings.AutoReloadIdle then
+                pcall(function()
+                    local gun = HeldGun()
+                    local wc = gun and WC()
+                    if not wc then return end
+                    if originalFire == nil then InstallFireHook() end -- to know when you last fired
+                    if GunValue(gun, "ClientWeaponState", "IsReloading") then return end
+                    local ammo = GunValue(gun, "ClientWeaponState", "CurrentAmmo") or 0
+                    local mag = GunValue(gun, "WeaponConfiguration", "MagazineSize") or 1
+                    local want = false
+                    if settings.AutoReloadEmpty and ammo <= 0 then want = true end
+                    if settings.AutoReloadIdle and ammo < mag and ammo / mag * 100 < settings.AutoReloadBelow
+                        and os.clock() - lastShot > settings.AutoReloadIdleSecs
+                        and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+                        want = true
+                    end
+                    if want then wc.ReloadGun(gun) end
+                end)
+            end
+            -- Faster reload test.
+            pcall(function()
+                if settings.FastReloadTest then
+                    LocalPlayer:SetAttribute("ReloadDurationMultiplier", settings.FastReloadMult)
+                end
+            end)
+        end
+    end)
+
+    local gunSection = ui.Section(list, "Guns", 7, "DeadRails.Guns", true)
+    ui.Toggle(gunSection, "Auto reload when empty (no click needed)", settings, "AutoReloadEmpty", 1, Save)
+    ui.Toggle(gunSection, "Auto reload when you stop shooting", settings, "AutoReloadIdle", 2, Save)
+    ui.Slider(gunSection, "...after this many seconds", settings, "AutoReloadIdleSecs", 3, {Min = 0.3, Max = 5, Step = 0.1}, Save)
+    ui.Slider(gunSection, "...when the mag is below (%)", settings, "AutoReloadBelow", 4, {Min = 10, Max = 100, Step = 5}, Save)
+    ui.Toggle(gunSection, "Fire through reload (revolvers, shotguns: guns that load one round at a time)", settings, "FireThroughReload", 5, Save)
+    ui.Label(gunSection, "Magazine guns (Thompson, Mauser...) can't fire while reloading: the server ignores those shots.", 6, {Faded = true, Height = 30})
+    ui.Toggle(gunSection, "TEST: faster reload (your side only; the server may not agree)", settings, "FastReloadTest", 7, function()
+        Save()
+        if not settings.FastReloadTest then pcall(function() LocalPlayer:SetAttribute("ReloadDurationMultiplier", nil) end) end
+    end)
+    ui.Slider(gunSection, "Faster reload multiplier (lower = faster)", settings, "FastReloadMult", 8, {Min = 0.1, Max = 1, Step = 0.05}, Save)
+
+    local acSection = ui.Section(list, "Anti-cheat tests", 8, "DeadRails.AntiCheat", true)
 
     local function Remote(path)
         local node = ReplicatedStorage
