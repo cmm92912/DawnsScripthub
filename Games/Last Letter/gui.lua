@@ -17,6 +17,8 @@ local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 
+-- Known: the 10,000 most used English words, most used first (first20hours/google-10000-english).
+local KNOWN_URL = "https://raw.githubusercontent.com/first20hours/google-10000-english/master/google-10000-english-usa.txt"
 local COMMON_URL = "https://raw.githubusercontent.com/dolph/dictionary/master/popular.txt"
 local BIG_URL = "https://raw.githubusercontent.com/dwyl/english-words/master/words_alpha.txt"
 
@@ -34,7 +36,8 @@ return function(tab)
     local function log(kind, msg) pcall(Dawn.Log, kind, "[Last Letter] " .. msg) end
 
     -- Word lists ------------------------------------------------------------------------------------
-    local lists = {Common = nil, Big = nil}  -- [name] = {[prefix letter] = {words}}
+    local lists = {Known = nil, Common = nil, Big = nil}  -- [name] = {[first letter] = {words}}
+    local knownRank = {} -- [word] = how common it is (1 = most used)
     local loading = {}
 
     local function Index(text)
@@ -57,6 +60,14 @@ return function(tab)
             local ok, text = pcall(function() return game:HttpGet(url, true) end)
             if ok and type(text) == "string" and #text > 1000 then
                 lists[name] = Index(text)
+                if name == "Known" then
+                    local i = 0
+                    for word in text:gmatch("[^\r\n]+") do
+                        i = i + 1
+                        word = word:lower():gsub("%s", "")
+                        if not knownRank[word] then knownRank[word] = i end
+                    end
+                end
                 log("Event", name .. " word list loaded")
             else
                 log("Error", "Couldn't download the " .. name .. " word list: " .. tostring(text))
@@ -64,6 +75,7 @@ return function(tab)
             loading[name] = false
         end)
     end
+    Load("Known", KNOWN_URL)
     Load("Common", COMMON_URL)
     if settings.UseBig then Load("Big", BIG_URL) end
 
@@ -100,30 +112,76 @@ return function(tab)
         return t
     end
 
-    -- Picks: 3 "normal" words (common list, 5-9 letters), then 10 more: half common, half
-    -- long or unusual (big list). Picks stay the same until the letters change or you skip.
-    local picks = {Key = nil, Normal = {}, More = {}}
+    -- How many unused words start with `ending` (in the common list): low = a trap.
+    local followCache = {}
+    local function FollowUps(ending)
+        local key = ending .. "|" .. #usedOrder
+        if followCache[key] then return followCache[key] end
+        local n = 0
+        for _, name in ipairs({"Common", "Known"}) do
+            local bucket = lists[name] and lists[name][ending:sub(1, 1)]
+            for _, w in ipairs(bucket or {}) do
+                if w:sub(1, #ending) == ending and not used[w] then n = n + 1 end
+            end
+        end
+        followCache[key] = n
+        return n
+    end
+
+    -- Picks:
+    --   Normal (green, 3): KNOWN words (the most used English words), 4-9 letters, most used first.
+    --   Trap (purple, 3): words whose ending leaves the next player the fewest options.
+    --   More (blue, 10): half common, half long / unusual.
+    -- They stay the same until the letters change, a word is used, or you skip.
+    local picks = {Key = nil, Normal = {}, Trap = {}, More = {}}
     local function Suggest()
         local p = prefix:lower()
         if p == "" or not p:match("^%a+$") then return picks end
         local key = p .. "|" .. #usedOrder .. "|" .. tostring(next(skipped))
         if picks.Key == key then return picks end
+        local out = {Key = key, Normal = {}, Trap = {}, More = {}}
+        local taken = {}
+        local function take(list, w) taken[w] = true table.insert(list, w) end
+
+        -- green: known words, by how common they are
+        local known = {}
+        Candidates(lists.Known, p, math.max(settings.MinLength, 4), math.min(settings.MaxLength, 9), {}, known)
+        table.sort(known, function(a, b) return (knownRank[a] or 1e9) < (knownRank[b] or 1e9) end)
+        for _, w in ipairs(known) do
+            if #out.Normal >= 3 then break end
+            take(out.Normal, w)
+        end
+
+        -- purple: traps (the next word has to start with this word's last letters)
+        local endLen = math.max(1, #p == 1 and 1 or #p)
+        local pool = {}
+        Candidates(lists.Known, p, math.max(settings.MinLength, 3), settings.MaxLength, {}, pool)
+        Candidates(lists.Common, p, math.max(settings.MinLength, 3), math.min(settings.MaxLength, 11), {}, pool)
+        local scored, seenTrap = {}, {}
+        for _, w in ipairs(pool) do
+            if not taken[w] and not seenTrap[w] and #w > endLen then
+                seenTrap[w] = true
+                table.insert(scored, {W = w, N = FollowUps(w:sub(-endLen)), R = knownRank[w] or 50000})
+            end
+        end
+        table.sort(scored, function(a, b) if a.N ~= b.N then return a.N < b.N end return a.R < b.R end)
+        out.TrapCount = {}
+        for _, t in ipairs(scored) do
+            if #out.Trap >= 3 then break end
+            take(out.Trap, t.W)
+            out.TrapCount[t.W] = t.N
+        end
+
+        -- blue: more, common and long
         local seen = {}
-        local normal, common, big = {}, {}, {}
-        Candidates(lists.Common, p, math.max(settings.MinLength, 5), math.min(settings.MaxLength, 9), seen, normal)
-        -- most "normal": 6-7 letters first
-        Shuffle(normal)
-        table.sort(normal, function(a, b) return math.abs(#a - 6.5) < math.abs(#b - 6.5) end)
-        local out = {Key = key, Normal = {}, More = {}}
-        for i = 1, math.min(3, #normal) do table.insert(out.Normal, normal[i]) end
-        for i = 4, #normal do table.insert(common, normal[i]) end
+        for w in pairs(taken) do seen[w] = true end
+        local common, big = {}, {}
         Candidates(lists.Common, p, settings.MinLength, settings.MaxLength, seen, common)
+        Candidates(lists.Known, p, settings.MinLength, settings.MaxLength, seen, common)
         if settings.UseBig then Candidates(lists.Big, p, math.max(settings.MinLength, 8), settings.MaxLength, seen, big) end
         Shuffle(common)
         Shuffle(big)
-        -- if the common list had no "normal" word, take any common one
-        while #out.Normal < 3 and #common > 0 do table.insert(out.Normal, table.remove(common, 1)) end
-        while #out.Normal < 3 and #big > 0 do table.insert(out.Normal, table.remove(big, 1)) end
+        while #out.Normal < 3 and #common > 0 do take(out.Normal, table.remove(common, 1)) end
         local ci, bi = 1, 1
         while #out.More < 10 and (common[ci] or big[bi]) do
             if common[ci] then table.insert(out.More, common[ci]) ci = ci + 1 end
@@ -232,7 +290,7 @@ return function(tab)
     bstroke.Transparency = 0.4
     bstroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 
-    local GREEN, BLUE, RED, GREY = "7CFF8A", "7FC8FF", "FF7070", "AAAAAA"
+    local GREEN, BLUE, RED, GREY, PURPLE = "7CFF8A", "7FC8FF", "FF7070", "AAAAAA", "D59CFF"
     local function C(hex, t) return ('<font color="#%s">%s</font>'):format(hex, t) end
 
     local function UsedText()
@@ -263,6 +321,13 @@ return function(tab)
         end
         local lines = {}
         for _, w in ipairs(p.Normal) do table.insert(lines, C(GREEN, "<b>" .. w:upper() .. "</b>")) end
+        if #p.Trap > 0 then
+            table.insert(lines, "")
+            for _, w in ipairs(p.Trap) do
+                local n = p.TrapCount and p.TrapCount[w]
+                table.insert(lines, C(PURPLE, "<b>" .. w:upper() .. "</b>" .. (n and ("  <i>trap: " .. n .. " replies</i>") or "")))
+            end
+        end
         if #p.More > 0 then
             table.insert(lines, "")
             for _, w in ipairs(p.More) do table.insert(lines, C(BLUE, w)) end
@@ -322,14 +387,56 @@ return function(tab)
     local conns = {}
     tab:Add(function() for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end end)
 
+    -- The word being typed, read from the game's own word display (PlayerGui InGame
+    -- Frame.CurrentWord: one box per letter, prefix included) and the table's billboard.
+    -- Snapshotted often, because the game clears it the moment the turn moves on.
+    local lastWord = ""
+    local function ReadWord()
+        local word = ""
+        pcall(function()
+            local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            local frame = pg and pg:FindFirstChild("InGame")
+            frame = frame and frame:FindFirstChild("Frame")
+            local cw = frame and frame:FindFirstChild("CurrentWord")
+            if not cw then return end
+            local boxes = {}
+            for _, child in ipairs(cw:GetChildren()) do
+                local letter = child:FindFirstChild("Letter")
+                if child.Name ~= "Extra" and letter and letter:IsA("TextLabel") and child:IsA("GuiObject") and child.Visible then
+                    table.insert(boxes, {Order = child.LayoutOrder, Text = letter.Text})
+                end
+            end
+            table.sort(boxes, function(a, b) return a.Order < b.Order end)
+            for _, b in ipairs(boxes) do word = word .. b.Text end
+        end)
+        word = word:gsub("[^%a]", "")
+        if #word < 2 and myTable then
+            pcall(function()
+                local t = workspace:FindFirstChild("Tables")
+                t = t and t:FindFirstChild(myTable)
+                local label = t and t.Billboard.Gui:FindFirstChild("CurrentWord")
+                if label then word = tostring(label.Text):gsub("[^%a]", "") end
+            end)
+        end
+        return word
+    end
+
+    task.spawn(function()
+        while alive do
+            task.wait(0.05)
+            local w = ReadWord()
+            if #w >= 2 and w:lower() ~= prefix:lower() then lastWord = w:lower() end
+        end
+    end)
+
     local function Hook()
         local r = FindRemotes()
         if not r then return false end
         table.insert(conns, r.Rotate.OnClientEvent:Connect(function(reset, letters, player)
             -- the word that was just played is the table's last text
-            if myTable and lastTableText[myTable] and #lastTableText[myTable] > 1 then
-                MarkUsed(lastTableText[myTable])
-                lastTableText[myTable] = nil
+            if lastWord ~= "" then
+                MarkUsed(lastWord)
+                lastWord = ""
             end
             if letters == "Picking" or letters == "" then
                 prefix = ""
@@ -345,17 +452,16 @@ return function(tab)
         end))
         -- a word of yours the game rejected: don't suggest it again
         table.insert(conns, r.AnswerResults.OnClientEvent:Connect(function(ok, userId)
-            if not ok and myTable and lastTableText[myTable] then
+            if lastWord == "" then return end
+            if not ok then
                 -- not a word the game accepts: show it as rejected and never suggest it
-                MarkUsed(lastTableText[myTable], "rejected")
-                lastTableText[myTable] = nil
-                picks.Key = nil
-                Refresh()
-            elseif ok and myTable and lastTableText[myTable] then
-                MarkUsed(lastTableText[myTable])
-                picks.Key = nil
-                Refresh()
+                MarkUsed(lastWord, "rejected")
+            else
+                MarkUsed(lastWord)
             end
+            lastWord = ""
+            picks.Key = nil
+            Refresh()
         end))
         table.insert(conns, r.TableText.OnClientEvent:Connect(function(tableName, text)
             lastTableText[tableName] = text
@@ -407,7 +513,7 @@ return function(tab)
         if settings.UseBig then Load("Big", BIG_URL) end
         Refresh()
     end)
-    ui.Label(section, "Green: 3 normal words (5-9 letters). Blue: 10 more, common and long. Right: every word used this game (and rejected ones), never suggested.", 7, {Faded = true, Height = 44})
+    ui.Label(section, "Green: 3 well-known words. Purple: trap words (fewest replies for the next player). Blue: 10 more. Right: every word used this game, never suggested.", 7, {Faded = true, Height = 44})
 
     Refresh()
 end
