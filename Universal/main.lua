@@ -157,6 +157,7 @@ local BuildTools = Fetch("Universal/tools.lua")
 local BuildServers = Fetch("Universal/servers.lua")
 local BuildAutoLoad = Fetch("Universal/autoload.lua")
 local BuildKeyRemap = Fetch("Universal/keyremap.lua")
+local BuildDebugTools = Fetch("Universal/debugtools.lua")
 local KeybindManager = Fetch("Libraries/Input/keybindmanager.lua")
 
 -- Replace the running copy
@@ -955,6 +956,17 @@ end
 -- (Dawn.Tools.AddProfile).
 
 Dawn.Tools = BuildTools(Dawn, toolsPage)
+
+-- Other > Tools: Explorer, Watch, Connections, Script dump, Remote spy, Find, Anti-cheat scan,
+-- Kick catcher, Input logger.
+do
+    local ok, debugTools = pcall(BuildDebugTools, Dawn, Dawn.Tools)
+    if ok then
+        Dawn.DebugTools = debugTools
+    else
+        Log("Error", "Debug tools failed to load: " .. tostring(debugTools))
+    end
+end
 
 -- Universal > Main: Reload Universal (same as re-running the loadstring:
 -- downloads the newest main.lua and updates in place).

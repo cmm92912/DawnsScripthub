@@ -398,5 +398,8 @@ return function(Dawn, page)
 
     api.Refresh()
 
+    api.List = list
+    api.GameName = GameName
+
     return api
 end
