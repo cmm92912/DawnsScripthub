@@ -43,7 +43,8 @@ local function Download(path)
 
     assert(ok, "Failed to download " .. path .. ": " .. tostring(source))
 
-    local chunk, compileError = loadstring(source)
+    -- Named Dawn/<path>, so errors say which Dawn file they came from (the watchdog uses this).
+    local chunk, compileError = loadstring(source, "=Dawn/" .. path)
 
     assert(chunk, "Failed to compile " .. path .. ": " .. tostring(compileError))
 
@@ -405,6 +406,15 @@ Logger = CreateLogger({
 
 local Log = Logger.Log
 
+-- Everything the menu logs also goes to the watchdog's activity log (for crash logs).
+if Watchdog then
+    pcall(Logger.OnEntry, function(entry)
+        if entry and entry.Source == "Menu" then
+            pcall(Watchdog.Note, "LOG/" .. tostring(entry.Level), entry.Text)
+        end
+    end)
+end
+
 -- Universal GUI
 
 GuiData = DrawGUI(GUI)
@@ -656,8 +666,9 @@ do
     modal.Parent = GuiData.Screen:GetRoot()
 
     pcall(RunService.UnbindFromRenderStep, RunService, BIND)
-    RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value + 1, function()
-        pcall(function()
+    local guard = Watchdog and Watchdog.Guard or function(_, fn) return fn end
+    RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value + 1, guard("Mouse unlock (main.lua)", function()
+        do
             local open = GuiData.Screen:IsVisible()
             -- Holding right-click turns the camera: let the camera lock the mouse for that.
             local turning = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
@@ -670,8 +681,8 @@ do
                     UserInputService.MouseIconEnabled = true
                 end
             end
-        end)
-    end)
+        end
+    end))
 
     ModuleCleanup:Add(function()
         pcall(RunService.UnbindFromRenderStep, RunService, BIND)
@@ -1142,12 +1153,49 @@ if Watchdog then
         probe:Disconnect()
     end)
 
+    -- Hidden button the watchdog clicks (through the GUI library) to check buttons still answer.
+    local clickTestButton, clickTestGot = nil, false
+    pcall(function()
+        clickTestButton = GUI.CreateWidget("Button", GuiData.Screen:GetRoot(), {
+            Name = "DawnsClickTest",
+            Text = "",
+            Size = UDim2.fromOffset(1, 1),
+            Position = UDim2.fromOffset(-50, -50)
+        })
+        clickTestButton:GetInstance().BackgroundTransparency = 1
+        clickTestButton.OnClick:Connect(function() clickTestGot = true end)
+    end)
+
     pcall(Watchdog.Attach, {
         Style = Style,
         Hide = function() GuiData.Screen:Hide() end,
         Destroy = DestroyCopy,
-        ScreenInstance = GuiData.Screen:GetInstance()
+        ScreenInstance = GuiData.Screen:GetInstance(),
+        IsVisible = function() return GuiData.Screen:IsVisible() end,
+        GetPanel = function() return GuiData.Panel end,
+        GetToggleKey = function()
+            local binding = keybindManager:Get("ToggleMenu")
+            return binding and binding.Key
+        end,
+        ResetPosition = function()
+            local panel = GuiData.Panel
+            local anchor = panel.AnchorPoint
+            local size = panel.AbsoluteSize
+            panel.Position = UDim2.new(0.5, (anchor.X - 0.5) * size.X, 0.5, (anchor.Y - 0.5) * size.Y)
+            pcall(function() GuiData.Screen:Show() end)
+            Log("Event", "Menu position reset (Ctrl + Shift + R)")
+        end,
+        ClickTest = function()
+            if not clickTestButton or type(firesignal) ~= "function" then return nil end
+            clickTestGot = false
+            firesignal(clickTestButton:GetInstance().Activated)
+            return function() return clickTestGot end
+        end,
+        GetActiveModules = function() return Modules.GetActiveIds() end,
+        GetGames = function() return Games.GetIds() end,
+        GetLog = function() return Logger.Entries end
     })
+    pcall(Watchdog.CheckLeftovers)
 end
 
 if autoReason and not Saved then

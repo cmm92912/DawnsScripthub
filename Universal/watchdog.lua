@@ -3,6 +3,24 @@
 -- Crash protection. Started once by Universal; keeps running on its own thread even if the
 -- menu breaks, and stays the same copy across Universal reloads.
 --
+-- What it watches:
+--   * heartbeat: the menu checks itself every frame (screen, layout, input probe) and beats
+--   * errors: every error from a Dawn file (chunks are named Dawn/<path>), and how often each repeats
+--   * guarded handlers: Dawn's own render / input handlers report their errors here by name
+--   * click test: a hidden Dawn button is clicked through the GUI library every few seconds
+--   * toggle key: if you press it and the menu doesn't open or close, that's a crash
+--   * layout: the menu panel has a real size and is at least partly on screen
+--   * movement: holding WASD with no movement for a while (controls died)
+--   * mouse: locked for a while with the menu open and no right-click
+--   * frame time: long stretches of low FPS
+--   * leftovers: more than one Dawn screen after a reload
+-- Everything Dawn does is kept in an activity log (last 1500 entries). The recovery menu has a
+-- Save Crash Log button; a crash log is also saved automatically when recovery opens.
+--
+-- Keys (polled, so they work when every input connection is dead):
+--   Ctrl + Shift + End   open the recovery menu
+--   Ctrl + Shift + R     put the menu back in the middle of the screen
+--
 -- The menu posts a heartbeat every frame (Universal/main.lua) after checking itself. If the
 -- heartbeat stops for CRASH_AFTER seconds, or you press Ctrl + Shift + End (works even when
 -- every input connection is dead, it's polled), the watchdog:
@@ -14,6 +32,13 @@
 -- to the server.
 
 local CRASH_AFTER = 4       -- seconds without a heartbeat = crashed
+local ERROR_FLOOD = 25      -- the same Dawn error this many times in ERROR_WINDOW seconds = crashed
+local ERROR_WINDOW = 5
+local CLICK_TEST_EVERY = 5
+local STUCK_MOVE_AFTER = 4  -- seconds holding WASD without moving
+local MOUSE_LOCK_AFTER = 4
+local LOW_FPS = 12
+local ACTIVITY_MAX = 1500
 local CHECK_EVERY = 0.5
 local UNIVERSAL_URL = "https://raw.githubusercontent.com/cmm92912/DawnsScripthub/refs/heads/main/Universal/main.lua"
 
@@ -27,12 +52,17 @@ local LocalPlayer = Players.LocalPlayer
 
 -- One watchdog per session: a reload only refreshes what it knows about the menu.
 local state = Env[KEY]
-if type(state) == "table" and state.Running then
+if type(state) == "table" and state.Running and state.Version == 2 then
     return state
 end
+if type(state) == "table" then state.Running = false end -- an older watchdog: replace it
 
 state = {
+    Version = 2,
     Running = true,
+    Activity = {},       -- {Time, Kind, Text}
+    Errors = {},         -- [key] = {Count, Times = {...}, Text, Trace}
+    Flags = {},          -- problems seen, newest last
     LastBeat = os.clock(),
     Alive = false,       -- true while a menu is loaded and beating
     Grace = 0,           -- os.clock() until which a missing heartbeat is fine (loading / reloading)
@@ -48,8 +78,61 @@ function state.Beat()
     state.LastBeat = os.clock()
 end
 
+local startClock = os.clock()
+
+-- Everything worth knowing goes in the activity log.
+function state.Note(kind, text)
+    local a = state.Activity
+    a[#a + 1] = {Time = os.clock() - startClock, Wall = os.date("%H:%M:%S"), Kind = tostring(kind), Text = tostring(text)}
+    if #a > ACTIVITY_MAX then table.remove(a, 1) end
+end
+
+local function Flag(text)
+    local last = state.Flags[#state.Flags]
+    if last and last.Text == text and os.clock() - last.Clock < 10 then return end
+    table.insert(state.Flags, {Clock = os.clock(), Wall = os.date("%H:%M:%S"), Text = text})
+    if #state.Flags > 100 then table.remove(state.Flags, 1) end
+    state.Note("FLAG", text)
+end
+state.Flag = Flag
+
+-- An error from a Dawn file or a guarded handler. Floods of the same one = crashed.
+local OpenRecovery
+local function RecordError(where, message, trace)
+    local key = tostring(where) .. "|" .. tostring(message):sub(1, 200)
+    local e = state.Errors[key]
+    if not e then
+        e = {Count = 0, Times = {}, Where = where, Text = tostring(message), Trace = trace}
+        state.Errors[key] = e
+    end
+    e.Count = e.Count + 1
+    e.Last = os.date("%H:%M:%S")
+    e.Trace = trace or e.Trace
+    table.insert(e.Times, os.clock())
+    while e.Times[1] and os.clock() - e.Times[1] > ERROR_WINDOW do table.remove(e.Times, 1) end
+    if e.Count <= 3 or e.Count % 50 == 0 then
+        state.Note("ERROR", ("%s: %s (x%d)"):format(tostring(where), tostring(message), e.Count))
+    end
+    if #e.Times >= ERROR_FLOOD and state.Alive and not state.Recovering and OpenRecovery then
+        task.spawn(OpenRecovery, ("The same error keeps happening in %s:\n%s"):format(tostring(where), tostring(message):sub(1, 140)))
+    end
+end
+state.RecordError = RecordError
+
+-- Wraps one of Dawn's handlers: errors are recorded under its name instead of vanishing.
+function state.Guard(name, fn)
+    return function(...)
+        local ok, err = xpcall(fn, function(m) return {m, debug.traceback("", 2)} end, ...)
+        if not ok then
+            RecordError(name, type(err) == "table" and err[1] or err, type(err) == "table" and err[2] or nil)
+        end
+    end
+end
+
 -- Called by Universal once it's loaded.
 function state.Attach(info)
+    state.Info = info
+    state.Note("ATTACH", "Dawn loaded" .. (info.Version and (" (" .. tostring(info.Version) .. ")") or ""))
     state.Style = info.Style or state.Style
     state.Hide = info.Hide
     state.Destroy = info.Destroy
@@ -62,11 +145,13 @@ end
 -- Called when the menu is destroyed on purpose (Danger Zone, reload): no alarm.
 function state.Detach()
     state.Alive = false
+    state.Note("DETACH", "Dawn was destroyed or is reloading")
 end
 
 -- While Universal reloads, the old copy stops beating before the new one starts.
 function state.ExpectReload(seconds)
     state.Grace = os.clock() + (seconds or 20)
+    state.Note("RELOAD", "Universal is (re)loading")
 end
 
 local function Random()
@@ -135,10 +220,92 @@ local function RunUniversal()
     return ok, err
 end
 
+-- Crash log --------------------------------------------------------------------------------
+local function CrashLogText(reason)
+    local out = {}
+    local function add(s) out[#out + 1] = s end
+    local ok, info = pcall(function()
+        return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name
+    end)
+    add("Dawn's Scripthub - Crash Log")
+    add("Reason: " .. tostring(reason))
+    add("Time: " .. os.date("%Y-%m-%d %H:%M:%S") .. "   Session: " .. math.floor(os.clock() - startClock) .. "s")
+    add("Game: " .. (ok and tostring(info) or "?") .. "   PlaceId " .. game.PlaceId .. "   GameId " .. game.GameId .. "   JobId " .. game.JobId)
+    add("Player: " .. LocalPlayer.Name)
+    local okExec, exec = pcall(function() return identifyexecutor and table.concat({identifyexecutor()}, " ") end)
+    add("Executor: " .. tostring(okExec and exec or "?"))
+    add("Last heartbeat: " .. string.format("%.1f", os.clock() - state.LastBeat) .. "s ago")
+    add("")
+
+    add("==================== Problems seen ====================")
+    for _, f in ipairs(state.Flags) do add(f.Wall .. "  " .. f.Text) end
+    if #state.Flags == 0 then add("(none)") end
+    add("")
+
+    add("==================== Errors (from Dawn files) ====================")
+    local list = {}
+    for _, e in pairs(state.Errors) do table.insert(list, e) end
+    table.sort(list, function(a, b) return a.Count > b.Count end)
+    for _, e in ipairs(list) do
+        add(("x%d  last %s  %s\n    %s"):format(e.Count, tostring(e.Last), tostring(e.Where), e.Text))
+        if e.Trace then add("    trace: " .. tostring(e.Trace):gsub("\n", " | ")) end
+    end
+    if #list == 0 then add("(none)") end
+    add("")
+
+    local i = state.Info or {}
+    if i.GetActiveModules then
+        add("==================== Modules that were on ====================")
+        local okM, mods = pcall(i.GetActiveModules)
+        add(okM and table.concat(mods or {}, ", ") or "(couldn't read)")
+        add("")
+    end
+    if i.GetGames then
+        add("==================== Game tabs loaded ====================")
+        local okG, games = pcall(i.GetGames)
+        add(okG and table.concat(games or {}, ", ") or "(couldn't read)")
+        add("")
+    end
+
+    add("==================== Activity (oldest first) ====================")
+    for _, a in ipairs(state.Activity) do
+        add(("%s  %8.2fs  %-8s %s"):format(a.Wall, a.Time, a.Kind, a.Text))
+    end
+    add("")
+
+    if i.GetLog then
+        add("==================== Console (Settings > Console) ====================")
+        local okL, entries = pcall(i.GetLog)
+        if okL and type(entries) == "table" then
+            local from = math.max(1, #entries - 400)
+            for n = from, #entries do
+                local e = entries[n]
+                add(("%s  [%s/%s] %s"):format(os.date("%H:%M:%S", e.Time or 0), tostring(e.Source), tostring(e.Level), tostring(e.Text)))
+            end
+        end
+    end
+    return table.concat(out, "\n")
+end
+
+function state.SaveCrashLog(reason)
+    local text = CrashLogText(reason)
+    local name = "Dawn's Scripthub/Crash Logs/Crash " .. os.date("%Y-%m-%d %H-%M-%S") .. ".txt"
+    local ok = pcall(function()
+        if not isfolder("Dawn's Scripthub") then makefolder("Dawn's Scripthub") end
+        if not isfolder("Dawn's Scripthub/Crash Logs") then makefolder("Dawn's Scripthub/Crash Logs") end
+        writefile(name, text)
+    end)
+    if ok then return name end
+    if type(setclipboard) == "function" and pcall(setclipboard, text) then return "your clipboard" end
+    return nil
+end
+
 -- Recovery menu -----------------------------------------------------------------------------
-local function OpenRecovery(reason)
+OpenRecovery = function(reason)
     if state.Recovering then return end
     state.Recovering = true
+    Flag("Recovery opened: " .. tostring(reason))
+    local autoSaved = state.SaveCrashLog(reason)
     HideMenu()
 
     local style = state.Style or {}
@@ -158,7 +325,7 @@ local function OpenRecovery(reason)
     local panel = Instance.new("Frame")
     panel.AnchorPoint = Vector2.new(0.5, 0.5)
     panel.Position = UDim2.fromScale(0.5, 0.5)
-    panel.Size = UDim2.fromOffset(420, 290)
+    panel.Size = UDim2.fromOffset(420, 360)
     panel.BackgroundColor3 = fill
     panel.BackgroundTransparency = 0.1
     panel.Parent = gui
@@ -201,7 +368,7 @@ local function OpenRecovery(reason)
 
     local message = Label(("Hey, %s! Dawn's Scripthub has crashed, and an automated system has caught it. Here are your options:")
         :format(LocalPlayer.DisplayName ~= "" and LocalPlayer.DisplayName or LocalPlayer.Name), 1, 76, true)
-    local status = Label(reason or "", 5, 22, false)
+    local status = Label((reason or "") .. (autoSaved and ("\nCrash log saved to " .. autoSaved) or ""), 6, 52, false)
     status.TextTransparency = 0.35
 
     local buttons = {}
@@ -279,6 +446,11 @@ local function OpenRecovery(reason)
         end)
     end)
 
+    Button("Save Crash Log", 5, function()
+        local where = state.SaveCrashLog(reason)
+        status.Text = where and ("Saved to " .. where) or "Couldn't save (your executor can't write files)."
+    end)
+
     Button("Destroy", 4, function()
         if busy then return end
         Busy("Sorry for the inconvenience! Thanks for using Dawn")
@@ -293,27 +465,214 @@ end
 
 state.OpenRecovery = OpenRecovery
 
+-- Error listener: every error whose source is a Dawn file.
+pcall(function()
+    game:GetService("ScriptContext").Error:Connect(function(message, trace)
+        if tostring(message):find("Dawn/", 1, true) or tostring(trace):find("Dawn/", 1, true) then
+            RecordError(tostring(message):match("(Dawn/[^:]+:%d+)") or "Dawn", message, trace)
+        end
+    end)
+end)
+pcall(function()
+    game:GetService("LogService").MessageOut:Connect(function(message, kind)
+        if kind == Enum.MessageType.MessageError and tostring(message):find("Dawn/", 1, true) then
+            RecordError(tostring(message):match("(Dawn/[^:]+:%d+)") or "Dawn", message)
+        end
+    end)
+end)
+
+-- Input activity (what you pressed / clicked), for the crash log.
+pcall(function()
+    UserInputService.InputBegan:Connect(function(input, processed)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.Keyboard then
+            state.Note("KEY", input.KeyCode.Name .. (processed and " (taken by UI)" or ""))
+        elseif t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 then
+            local pos = UserInputService:GetMouseLocation()
+            state.Note("CLICK", ("%s at %d,%d%s"):format(t.Name, pos.X, pos.Y, processed and " (on UI)" or ""))
+        end
+    end)
+end)
+
+-- Frame time.
+local frameTimes, lowSince = {}, nil
+pcall(function()
+    RunService.RenderStepped:Connect(function(dt)
+        frameTimes[#frameTimes + 1] = dt
+        if #frameTimes > 60 then table.remove(frameTimes, 1) end
+    end)
+end)
+
+local function Down(k) return UserInputService:IsKeyDown(k) end
+local function Combo(key)
+    return (Down(Enum.KeyCode.LeftControl) or Down(Enum.KeyCode.RightControl))
+        and (Down(Enum.KeyCode.LeftShift) or Down(Enum.KeyCode.RightShift)) and Down(key)
+end
+
 -- Watch loop ------------------------------------------------------------------------------
 -- A plain loop (not an input or render connection), so it keeps going whatever breaks.
+local lastClickTest, clickPending = 0, nil
+local toggleWasDown, togglePending = false, nil
+local moveSince, lastRootPos = nil, nil
+local lockSince = nil
+local resetWasDown = false
+
 task.spawn(function()
     while state.Running do
         task.wait(CHECK_EVERY)
+        local now = os.clock()
+        local info = state.Info or {}
+        local live = state.Alive and not state.Recovering and now > state.Grace
+        local typing = false
+        pcall(function() typing = UserInputService:GetFocusedTextBox() ~= nil end)
 
-        -- Ctrl + Shift + End: open the recovery menu yourself (polled, so dead inputs don't matter).
-        local ok, held = pcall(function()
-            return (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
-                and (UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift))
-                and UserInputService:IsKeyDown(Enum.KeyCode.End)
-        end)
+        -- Ctrl + Shift + End: recovery menu.
+        local ok, held = pcall(Combo, Enum.KeyCode.End)
         if ok and held and not state.Recovering then
             OpenRecovery("Opened with Ctrl + Shift + End.")
         end
 
-        if state.Alive and not state.Recovering and os.clock() > state.Grace
-            and os.clock() - state.LastBeat > CRASH_AFTER then
-            OpenRecovery(("The menu stopped responding for %d seconds."):format(math.floor(os.clock() - state.LastBeat)))
+        -- Ctrl + Shift + R: menu back to the middle of the screen.
+        local okR, heldR = pcall(Combo, Enum.KeyCode.R)
+        if okR and heldR and not resetWasDown and info.ResetPosition then
+            state.Note("ACTION", "Ctrl + Shift + R: menu position reset")
+            pcall(info.ResetPosition)
+        end
+        resetWasDown = okR and heldR or false
+
+        -- Heartbeat.
+        if live and now - state.LastBeat > CRASH_AFTER then
+            OpenRecovery(("The menu stopped responding for %d seconds."):format(math.floor(now - state.LastBeat)))
+        end
+
+        if live then
+            -- Click test: a hidden Dawn button must answer a click through the GUI library.
+            if info.ClickTest and now - lastClickTest > CLICK_TEST_EVERY then
+                lastClickTest = now
+                local okT, answered = pcall(info.ClickTest)
+                if okT and answered ~= nil then
+                    -- ClickTest returns a function that says whether the click came through
+                    clickPending = {At = now, Check = answered}
+                end
+            end
+            if clickPending and now - clickPending.At > 1 then
+                local okC, came = pcall(clickPending.Check)
+                clickPending = nil
+                if okC and came == false then
+                    Flag("Click test failed: the menu's buttons aren't answering")
+                    OpenRecovery("The menu's buttons stopped answering clicks.")
+                end
+            end
+
+            -- Toggle key: pressing it has to open or close the menu.
+            if info.GetToggleKey and info.IsVisible and not typing then
+                local okK, key = pcall(info.GetToggleKey)
+                local down = okK and key and Down(key) or false
+                if down and not toggleWasDown then
+                    local okV, vis = pcall(info.IsVisible)
+                    togglePending = okV and {At = now, Was = vis} or nil
+                end
+                toggleWasDown = down
+                if togglePending and now - togglePending.At > 1 then
+                    local okV, vis = pcall(info.IsVisible)
+                    if okV and vis == togglePending.Was then
+                        Flag("The toggle key was pressed but the menu didn't open/close")
+                        OpenRecovery("The menu didn't react to its toggle key.")
+                    end
+                    togglePending = nil
+                end
+            end
+
+            -- Layout: the panel has to have a size and be at least partly on screen.
+            if info.GetPanel then
+                local okP, panel = pcall(info.GetPanel)
+                if okP and panel and info.IsVisible and select(2, pcall(info.IsVisible)) then
+                    local cam = workspace.CurrentCamera
+                    local view = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+                    local pos, size = panel.AbsolutePosition, panel.AbsoluteSize
+                    if size.X < 20 or size.Y < 20 then
+                        Flag("The menu panel has no size")
+                    elseif pos.X > view.X - 20 or pos.Y > view.Y - 20 or pos.X + size.X < 20 or pos.Y + size.Y < 20 then
+                        Flag("The menu is off screen (Ctrl + Shift + R brings it back)")
+                    end
+                end
+            end
+        end
+
+        -- Movement: holding WASD with nothing happening.
+        pcall(function()
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local holding = not typing and (Down(Enum.KeyCode.W) or Down(Enum.KeyCode.A) or Down(Enum.KeyCode.S) or Down(Enum.KeyCode.D))
+            if hum and root and holding and hum.WalkSpeed > 0 and not hum.Sit and hum.Health > 0 and not root.Anchored then
+                local moved = lastRootPos and (root.Position - lastRootPos).Magnitude or 0
+                if hum.MoveDirection.Magnitude < 0.05 and moved < 0.2 then
+                    moveSince = moveSince or now
+                    if now - moveSince > STUCK_MOVE_AFTER then
+                        Flag("Holding WASD but not moving (controls aren't getting input)")
+                        moveSince = now + 30 -- don't repeat for a bit
+                    end
+                else
+                    moveSince = nil
+                end
+            else
+                moveSince = nil
+            end
+            lastRootPos = root and root.Position
+        end)
+
+        -- Mouse: locked while the menu is open and you're not turning the camera.
+        pcall(function()
+            local open = info.IsVisible and select(2, pcall(info.IsVisible))
+            local turning = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+            if state.Alive and open and not turning and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+                lockSince = lockSince or now
+                if now - lockSince > MOUSE_LOCK_AFTER then
+                    Flag("The mouse stayed locked with the menu open; freed it")
+                    FreeMouse()
+                    lockSince = nil
+                end
+            else
+                lockSince = nil
+            end
+        end)
+
+        -- Frame time.
+        if #frameTimes >= 30 then
+            local sum = 0
+            for _, dt in ipairs(frameTimes) do sum = sum + dt end
+            local fps = #frameTimes / sum
+            if fps < LOW_FPS then
+                lowSince = lowSince or now
+                if now - lowSince > 5 then
+                    Flag(("Low FPS for a while (%d fps)"):format(math.floor(fps)))
+                    lowSince = now + 60
+                end
+            else
+                lowSince = nil
+            end
         end
     end
 end)
+
+-- Leftovers: called after Universal attaches.
+function state.CheckLeftovers()
+    local count = 0
+    for _, container in ipairs({GuiParent(), LocalPlayer:FindFirstChildOfClass("PlayerGui")}) do
+        pcall(function()
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("ScreenGui") and child.Name == "DawnsUniversal" then
+                    count = count + 1
+                    if state.ScreenInstance and child ~= state.ScreenInstance then
+                        Flag("Removed a leftover Dawn screen from an older copy")
+                        child:Destroy()
+                    end
+                end
+            end
+        end)
+    end
+    return count
+end
 
 return state

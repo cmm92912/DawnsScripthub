@@ -480,7 +480,10 @@ return function(GUI, GuiData, Style)
 
     -- Glide the strips toward where they were scrolled to.
     local RunService = game:GetService("RunService")
-    local glide = RunService.RenderStepped:Connect(function(dt)
+    local Env = (type(getgenv) == "function" and getgenv()) or shared
+    local watchdog = Env.DawnsWatchdog
+    local guard = watchdog and watchdog.Guard or function(_, fn) return fn end
+    local glide = RunService.RenderStepped:Connect(guard("Tab scrolling (layout.lua)", function(dt)
         local moved = false
         local k = 1 - math.exp(-SMOOTH * dt)
 
@@ -505,7 +508,7 @@ return function(GUI, GuiData, Style)
         end
 
         if moved then Refresh() end
-    end)
+    end))
     panel.Destroying:Connect(function() glide:Disconnect() end)
 
     panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() Refresh() end)
@@ -586,6 +589,7 @@ return function(GUI, GuiData, Style)
         assert(sides[id], "Unknown side tab: " .. tostring(id))
 
         currentSide = id
+        if watchdog and watchdog.Note then pcall(watchdog.Note, "TAB", "Side tab: " .. tostring(id)) end
 
         if not sides[id].Hidden then
             local slot = 0
@@ -609,6 +613,7 @@ return function(GUI, GuiData, Style)
         assert(side and side.Tops[id], "Unknown top tab")
 
         side.SelectedTop = id
+        if watchdog and watchdog.Note then pcall(watchdog.Note, "TAB", "Top tab: " .. tostring(sideId) .. " > " .. tostring(id)) end
 
         local index = table.find(side.TopOrder, id)
         if index then
