@@ -5,7 +5,7 @@
 --
 --   Settings > Main            menu opacity, keybinds (keybinds.lua fills that part)
 --   Settings > Active Modules  activemodules.lua
---   Settings > Debug           debugtab.lua
+--   Settings > Console           debugtab.lua
 --   Settings > Danger Zone     destroy the menu
 
 local SETTINGS_SIDE = "Settings"
@@ -61,7 +61,7 @@ return function(GUI, GuiData, layout, Options)
 
     local mainPage = layout:AddTop(SETTINGS_SIDE, "Main", "Main")
     local activePage = layout:AddTop(SETTINGS_SIDE, "ActiveModules", "Active Modules")
-    local debugPage = layout:AddTop(SETTINGS_SIDE, "Debug", "Debug")
+    local debugPage = layout:AddTop(SETTINGS_SIDE, "Debug", "Console")
     local dangerPage = layout:AddTop(SETTINGS_SIDE, "DangerZone", "Danger Zone")
 
     local function NewLabel(parent, text, order, size, font)

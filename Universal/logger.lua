@@ -1,6 +1,6 @@
 -- Dawn's Scriptbase
 -- Universal/logger.lua
--- Records everything for Settings > Debug:
+-- Records everything for Settings > Console:
 --   Menu:   Event, Warning, Error  (the menu's own logs, and anything it warns)
 --   Roblox: Output, Warning, Error (everything else in the console)
 -- Nothing is ever dropped from the record; the Debug page decides what to show.

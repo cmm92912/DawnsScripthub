@@ -1,6 +1,6 @@
 -- Dawn's Scriptbase
 -- Universal/debugtools.lua
--- Other > Tools, below Dump / Record: research tools for any game.
+-- Universal > Debug, below Dump / Record: research tools for any game.
 --
 --   Target            one object the other tools work on: type a path, click it in the world,
 --                     or pick it in the Explorer.
@@ -607,11 +607,9 @@ return function(Dawn, tools)
         GetFocusedTextBox = 1, LogService = 3, MessageOut = 3, ScriptContext = 3, Error = 1,
     }
 
-    ui.Button(acSection, "Scan (saves the full report)", 2, function()
-        if type(getgc) ~= "function" or not debug.getconstants then acStatus.Text = "Your executor can't read script constants." return end
-        acStatus.Text = "Scanning..."
-        acLog.Clear()
-        task.spawn(function()
+    local function ScanText()
+        if type(getgc) ~= "function" or not debug.getconstants then return "(your executor can't read script constants)", 0 end
+        do
             local scores = {} -- [script] = {Score, Hits = {sign = true}}
             for i, fn in ipairs(getgc()) do
                 if i % 4000 == 0 then task.wait() end
@@ -641,13 +639,22 @@ return function(Dawn, tools)
             end
             table.sort(ranked, function(a, b) return a.Score > b.Score end)
             local out = {}
-            for i, r in ipairs(ranked) do
-                local line = ("%3d  %s   [%s]"):format(r.Score, r.Src, table.concat(r.Hits, ", "))
-                table.insert(out, line)
-                if i <= 9 then acLog.Add(line) end
+            for _, r in ipairs(ranked) do
+                table.insert(out, ("%3d  %s   [%s]"):format(r.Score, r.Src, table.concat(r.Hits, ", ")))
             end
-            local p = WriteFile("AntiCheat Scan", table.concat(out, "\n"))
-            acStatus.Text = ("%d suspicious scripts, saved to %s"):format(#ranked, tostring(p))
+            return table.concat(out, "\n"), #ranked
+        end
+    end
+
+    ui.Button(acSection, "Scan (saves the full report)", 2, function()
+        acStatus.Text = "Scanning..."
+        acLog.Clear()
+        task.spawn(function()
+            local text, n = ScanText()
+            local i = 0
+            for line in text:gmatch("[^\n]+") do i = i + 1 if i > 9 then break end acLog.Add(line) end
+            local p = WriteFile("AntiCheat Scan", text)
+            acStatus.Text = ("%d suspicious scripts, saved to %s"):format(n, tostring(p))
         end)
     end)
 
@@ -680,7 +687,7 @@ return function(Dawn, tools)
     local inStatus = ui.Label(inSection, "", 1, {Faded = true})
     local inLog = LogBox(inSection, 5, 150)
 
-    ui.Button(inSection, "List the game's key binds (saves them)", 2, function()
+    local function BindsText()
         local out = {"== ContextActionService binds =="}
         local ok, binds = pcall(function() return ContextActionService:GetAllBoundActionInfo() end)
         if ok then
@@ -706,9 +713,14 @@ return function(Dawn, tools)
                 end
             end
         end
+        return table.concat(out, "\n"), out
+    end
+
+    ui.Button(inSection, "List the game's key binds (saves them)", 2, function()
+        local text, out = BindsText()
         inLog.Clear()
         for i = 1, math.min(9, #out) do inLog.Add(out[i]) end
-        local p = WriteFile("Input Binds", table.concat(out, "\n"))
+        local p = WriteFile("Input Binds", text)
         inStatus.Text = "Saved to " .. tostring(p)
     end)
 
@@ -738,6 +750,62 @@ return function(Dawn, tools)
     end)
     UpdateInputLog()
     Dawn.AddCleanup(function() for _, c in ipairs(keyConns) do c:Disconnect() end end)
+
+    -- Dump All ------------------------------------------------------------------------------
+    -- One file with a heading per part, instead of a file per button.
+    ui.Defaults(settings, {AllRecord = true, AllCode = true})
+    local allSection = ui.Section(list, "Dump All (everything into one file)", 0, "Tools.DumpAll", true)
+    local allStatus = ui.Label(allSection, "Game dump, recording (uses the Record length), client code, anti-cheat scan, key binds, and every log from the tools below.", 1, {Faded = true, Height = 46})
+    ui.Toggle(allSection, "Include a recording", settings, "AllRecord", 2, Save)
+    ui.Toggle(allSection, "Include client code (slow in big games)", settings, "AllCode", 3, Save)
+    local allBusy = false
+    ui.Button(allSection, "Dump All", 4, function()
+        if allBusy then return end
+        allBusy = true
+        task.spawn(function()
+            local parts = {}
+            local function Part(title, fn)
+                allStatus.Text = title .. "..."
+                local ok, text = pcall(fn)
+                table.insert(parts, {Title = title, Text = ok and tostring(text or "") or ("(failed: " .. tostring(text) .. ")")})
+            end
+            local function Log(title, box)
+                local all = box.All()
+                table.insert(parts, {Title = title, Text = #all > 0 and table.concat(all, "\n") or "(empty)"})
+            end
+            Part("Game dump", function() return tools.DumpText() end)
+            if settings.AllRecord then
+                Part("Recording", function()
+                    return tools.RecordText(function(msg) allStatus.Text = "Recording: " .. tostring(msg) end)
+                end)
+            end
+            Part("Anti-cheat scan", function() return (ScanText()) end)
+            Part("Key binds", function() return (BindsText()) end)
+            Log("Remote spy log", spyLog)
+            Log("Watch log" .. (target and (" (" .. Path(target) .. ")") or ""), watchLog)
+            Log("Kick log", kcLog)
+            Log("Input log", inLog)
+            if settings.AllCode then
+                Part("Client code", function()
+                    return (tools.ClientCodeText(function(msg) allStatus.Text = msg end))
+                end)
+            end
+            local name = tools.GameName and tools.GameName() or ""
+            local out = {"Dawn's Scripthub - Dump All", "Game: " .. name .. "   PlaceId " .. game.PlaceId .. "   GameId " .. game.GameId,
+                "Time: " .. os.date("%Y-%m-%d %H:%M:%S"), "", "Contents:"}
+            for i, part in ipairs(parts) do table.insert(out, ("  %d. %s"):format(i, part.Title)) end
+            for i, part in ipairs(parts) do
+                table.insert(out, "")
+                table.insert(out, ("#################### %d. %s ####################"):format(i, part.Title))
+                table.insert(out, "")
+                table.insert(out, part.Text)
+            end
+            local p = WriteFile("Dump All", table.concat(out, "\n"))
+            allStatus.Text = "Saved to " .. tostring(p)
+            Notify("Dump All", "Saved to " .. tostring(p))
+            allBusy = false
+        end)
+    end)
 
     return {SetTarget = SetTarget, GetTarget = function() return target end}
 end

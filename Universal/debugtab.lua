@@ -1,6 +1,6 @@
 -- Dawn's Scriptbase
 -- Universal/debugtab.lua
--- Settings > Debug: everything the logger recorded. The checkboxes choose what's
+-- Settings > Console: everything the logger recorded. The checkboxes choose what's
 -- shown AND what gets saved. The logger keeps every line; the list only draws
 -- the newest MAX_SHOWN matching lines so it doesn't lag.
 

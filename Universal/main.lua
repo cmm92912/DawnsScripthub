@@ -383,7 +383,7 @@ local function DestroyCopy()
     end
 end
 
--- Debug log (Settings > Debug). Lines from the running copy carry over.
+-- Debug log (Settings > Console). Lines from the running copy carry over.
 Logger = CreateLogger({
     Entries = Saved and type(Saved.LogEntries) == "table" and Saved.LogEntries or nil
 })
@@ -458,16 +458,14 @@ local espPage = layout:AddTop("Universal", "ESP", "ESP")
 local movementPage = layout:AddTop("Universal", "Movement", "Movement")
 local teleportPage = layout:AddTop("Universal", "Teleport", "Teleport")
 
-for _, name in ipairs({"Misc"}) do
-    Placeholder(layout:AddTop("Universal", name, name), name .. " tools will go here.")
-end
+-- Universal > Debug: dumps, recordings, client code and the research tools (tools.lua + debugtools.lua).
+local toolsPage = layout:AddTop("Universal", "DebugTools", "Debug")
 
 -- Other
 
 local otherMain = layout:AddTop("Other", "Main", "Main")
 local nativePage = layout:AddTop("Other", "DawnNative", "Dawn native")
 
-local toolsPage = layout:AddTop("Other", "Tools", "Tools")
 
 Placeholder(layout:AddTop("Other", "Others", "Others"), "Other scripts will go here.")
 
@@ -677,7 +675,7 @@ Modules = CreateModules(GUI, {
     Log = Log
 })
 
--- Settings > Active Modules and Settings > Debug
+-- Settings > Active Modules and Settings > Console
 
 BuildActiveModules(GUI, Settings.ActivePage, {
     Modules = Modules,
@@ -951,13 +949,13 @@ function Dawn.IsDestroyed()
     return destroyed
 end
 
--- Other > Tools (dumps + recordings, any game). Built once the Dawn API is
+-- Universal > Debug (dumps + recordings, any game). Built once the Dawn API is
 -- filled in, and before game tabs come back so they can add their extras
 -- (Dawn.Tools.AddProfile).
 
 Dawn.Tools = BuildTools(Dawn, toolsPage)
 
--- Other > Tools: Explorer, Watch, Connections, Script dump, Remote spy, Find, Anti-cheat scan,
+-- Universal > Debug: Explorer, Watch, Connections, Script dump, Remote spy, Find, Anti-cheat scan,
 -- Kick catcher, Input logger.
 do
     local ok, debugTools = pcall(BuildDebugTools, Dawn, Dawn.Tools)

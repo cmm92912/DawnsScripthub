@@ -368,9 +368,10 @@ return function(Dawn, options)
     local label = tostring(options.Label or "Dump"):gsub("[^%w%s%-_]", "")
     local name = "Dumps/" .. label .. " " .. os.date("%Y-%m-%d %H-%M-%S") .. ".txt"
 
-    local path = Dawn.Storage.WriteText(name, text)
+    local path = (not options.NoSave) and Dawn.Storage.WriteText(name, text) or nil
 
-    if path then
+    if options.NoSave then
+    elseif path then
         Dawn.Log("Event", "Game dump saved: " .. path .. " (" .. #lines .. " lines)")
     else
         Dawn.Log("Warning", "Game dump couldn't be saved (your executor may not support writefile)")

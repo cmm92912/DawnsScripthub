@@ -1,6 +1,6 @@
 -- Dawn's Scriptbase
 -- Universal/tools.lua
--- Other > Tools: game dumps and recordings, in any game.
+-- Universal > Debug: game dumps and recordings, in any game.
 --
 --   Dump     saves the game's structure to Dawn's Scripthub/Dumps/ (players, keyword
 --            matches with full paths, remotes, workspace / ReplicatedStorage / your GUI)
@@ -397,6 +397,74 @@ return function(Dawn, page)
     end
 
     api.Refresh()
+
+    -- For Dump All (debugtools.lua): the same outputs as the buttons, returned as text, not saved.
+    function api.DumpText()
+        local Dumper = Dawn.Fetch("Universal/dumper.lua")
+        local _, _, text = Dumper(Dawn, {
+            Label = Label(),
+            Keywords = Collect("Keywords", BaseKeywords()),
+            NeverCollapse = Collect("NeverCollapse", {}),
+            NoSave = true
+        })
+        return text
+    end
+
+    function api.RecordText(onStatus)
+        local valueRoots = {ReplicatedStorage}
+        for _, player in ipairs(Players:GetPlayers()) do table.insert(valueRoots, player) end
+        if settings.WatchWorkspace then table.insert(valueRoots, Workspace) end
+        local Recorder = Dawn.Fetch("Universal/recorder.lua")
+        local _, _, text = Recorder(Dawn, {
+            Label = Label(),
+            Duration = settings.RecordLength,
+            ValueRoots = Collect("ValueRoots", valueRoots),
+            AddRemoveRoots = Collect("AddRemoveRoots", {Workspace}),
+            Outgoing = settings.OutgoingMode,
+            OnStatus = onStatus,
+            NoSave = true
+        })
+        return text
+    end
+
+    function api.ClientCodeText(onStatus)
+        if type(decompile) ~= "function" then return "(your executor has no decompile)" end
+        local out, seen, count = {}, {}, 0
+        local skip = {PlayerModule = true, RbxCharacterSounds = true, PlayerScriptsLoader = true,
+            ChatScript = true, BubbleChat = true, Animate = true}
+        local function add(root)
+            if not root then return end
+            for _, s in ipairs(root:GetDescendants()) do
+                if (s:IsA("LocalScript") or s:IsA("ModuleScript")) and not seen[s] then
+                    local top, skipped = s, false
+                    while top and top ~= root do
+                        if skip[top.Name] then skipped = true break end
+                        top = top.Parent
+                    end
+                    if not skipped then
+                        seen[s] = true
+                        local ok, src = pcall(decompile, s)
+                        out[#out + 1] = ("-- ==== %s [%s] ====\n%s\n"):format(s:GetFullName(), s.ClassName,
+                            ok and src or ("-- failed: " .. tostring(src)))
+                        count = count + 1
+                        if count % 10 == 0 then
+                            if onStatus then onStatus("Decompiling... " .. count) end
+                            task.wait()
+                        end
+                    end
+                end
+            end
+        end
+        local lp = Players.LocalPlayer
+        add(lp:FindFirstChild("PlayerScripts"))
+        add(lp:FindFirstChildOfClass("PlayerGui"))
+        add(lp:FindFirstChildOfClass("Backpack"))
+        add(lp:FindFirstChildOfClass("StarterGear"))
+        add(lp.Character)
+        add(ReplicatedStorage)
+        add(game:GetService("ReplicatedFirst"))
+        return table.concat(out, "\n"), count
+    end
 
     api.List = list
     api.GameName = GameName

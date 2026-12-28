@@ -5,7 +5,7 @@
 --   Dawn's Scripthub/
 --       Settings.json      opacity, keybinds, module modes, ESP settings
 --       Games/<GameId>.json   per-game settings (ESP team colors)
---       Logs/              debug logs saved from Settings > Debug
+--       Logs/              debug logs saved from Settings > Console
 --       Saves/             for the save system (later)
 --
 -- If the executor has no file functions, everything still works; it just

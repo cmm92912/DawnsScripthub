@@ -322,7 +322,7 @@ return function(Dawn, options)
     local label = tostring(options.Label or "Recording"):gsub("[^%w%s%-_]", "")
     local name = "Dumps/" .. label .. " Recording " .. os.date("%Y-%m-%d %H-%M-%S") .. ".txt"
     local text = table.concat(lines, "\n")
-    local path = Dawn.Storage.WriteText(name, text)
+    local path = (not options.NoSave) and Dawn.Storage.WriteText(name, text) or nil
 
     if path then
         Dawn.Log("Event", "Recording saved: " .. path .. " (" .. #events .. " events)")
