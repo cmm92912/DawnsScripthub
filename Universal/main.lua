@@ -816,6 +816,11 @@ local Native = BuildNativeTab(GUI, GuiData, nativePage, {
     IsLoaded = IsLoaded,
     IsCurrentGame = IsCurrentGame,
     Load = LoadGame,
+    Updates = (function()
+        local ok, data = pcall(Fetch, "Universal/updates.lua")
+        return ok and data or nil
+    end)(),
+    Config = Config,
     Unload = function(entry)
         if not Games.Remove(entry.Id) then
             error("it isn't loaded")

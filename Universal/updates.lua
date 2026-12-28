@@ -1,0 +1,25 @@
+-- Dawn's Scriptbase
+-- Universal/updates.lua
+-- When each part of the hub was last updated (unix seconds, UTC). Updated with every change.
+-- Other > Dawn native reads this to show "Latest update: ..., X ago".
+
+return {
+    Hub = 1798421640,
+
+    Games = {
+        FleeTheFacility = 1796020589,
+        BeAnSCPOrGuard = 1797890566,
+        DeadRails = 1796071248,
+        SweepTheMoon = 1796084728,
+        GutsAndBlackpowder = 1796169181,
+        ADreamYouveHadBefore = 1797813194,
+        Crawlers = 1797875534,
+        EveryJump = 1797877906,
+        TheUnaffiliated = 1797889883,
+        BlockTycoon = 1798012481,
+        ParasiteTesting = 1798321539,
+        dingus = 1798395756,
+        PassportPls = 1798397886,
+        GenericRP = 1798417083,
+    }
+}

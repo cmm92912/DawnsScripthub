@@ -35,18 +35,38 @@ return function(GUI, GuiData, page, Options)
         return okDate and dt or nil
     end
 
+    -- Universal/updates.lua: unix seconds of the last update, for the hub and each game.
+    local updates = type(Options.Updates) == "table" and Options.Updates or {}
+    local config = Options.Config -- {Section, Save}
+    local nativeSettings = config and config.Section("DawnNative") or {}
+    if nativeSettings.ShortTimes == nil then nativeSettings.ShortTimes = false end
+
+    local UNITS = {
+        {"year", "y", 365 * 86400}, {"month", "mo", 30 * 86400}, {"week", "w", 7 * 86400},
+        {"day", "d", 86400}, {"hour", "h", 3600}, {"minute", "m", 60}, {"second", "s", 1},
+    }
+
+    -- Long: the 4 biggest units ("4 months, 3 weeks, 6 days, 4 hours ago").
+    -- Short (switch): every unit ("4mo, 3w, 6d, 4h, 12m, 37s ago").
     local function Ago(dt)
-        local secs = math.max(0, DateTime.now().UnixTimestamp - dt.UnixTimestamp)
-        local function unit(n, word) n = math.floor(n) return n .. " " .. word .. (n == 1 and "" or "s") .. " ago" end
-        if secs < 60 then return "just now" end
-        if secs < 3600 then return unit(secs / 60, "minute") end
-        if secs < 86400 then return unit(secs / 3600, "hour") end
-        return unit(secs / 86400, "day")
+        local secs = math.max(0, math.floor(DateTime.now().UnixTimestamp - dt.UnixTimestamp))
+        if secs == 0 then return "just now" end
+        local short = nativeSettings.ShortTimes
+        local parts = {}
+        for _, u in ipairs(UNITS) do
+            local n = math.floor(secs / u[3])
+            if n > 0 then
+                secs = secs - n * u[3]
+                table.insert(parts, short and (n .. u[2]) or (n .. " " .. u[1] .. (n == 1 and "" or "s")))
+                if not short and #parts >= 4 then break end
+            end
+        end
+        return table.concat(parts, ", ") .. " ago"
     end
 
     local function UpdatedText(dt)
         if not dt then return "Latest update: unknown" end
-        local okFmt, when = pcall(function() return dt:FormatLocalTime("MMM D, h:mm A", "en-us") end)
+        local okFmt, when = pcall(function() return dt:FormatLocalTime("MMM D, h:mm:ss A", "en-us") end)
         return "Latest update: " .. (okFmt and when or "?") .. ", " .. Ago(dt)
     end
 
@@ -80,8 +100,28 @@ return function(GUI, GuiData, page, Options)
     overall.TextTransparency = 0.2
     local overallTime
     table.insert(timeLabels, {Label = overall, Get = function() return overallTime end, Prefix = "Scripthub "})
+    local shortSwitch = GUI.CreateWidget("Switch", frame, {
+        Name = "ShortTimes",
+        Text = "Short time format (4mo, 3w, 6d, 4h, 12m, 37s)",
+        Value = nativeSettings.ShortTimes == true,
+        Size = UDim2.new(1, -RIGHT_GAP, 0, 32),
+        LayoutOrder = -2
+    })
+
+    local RefreshTimes
+
+    shortSwitch.OnChanged:Connect(function(value)
+        nativeSettings.ShortTimes = value == true
+        if config then config.Save() end
+        if RefreshTimes then RefreshTimes() end
+    end)
+
+    local function FromUnix(n)
+        return type(n) == "number" and DateTime.fromUnixTimestamp(n) or nil
+    end
+
     task.spawn(function()
-        overallTime = FetchUpdated(nil)
+        overallTime = FromUnix(updates.Hub) or FetchUpdated(nil)
         overall.Text = "Scripthub " .. UpdatedText(overallTime):gsub("^L", "l")
     end)
 
@@ -136,7 +176,7 @@ return function(GUI, GuiData, page, Options)
         local updatedTime
         table.insert(timeLabels, {Label = updated, Get = function() return updatedTime end})
         task.spawn(function()
-            updatedTime = folder and FetchUpdated(folder)
+            updatedTime = FromUnix(updates.Games and updates.Games[entry.Id]) or (folder and FetchUpdated(folder))
             if updated.Parent then updated.Text = UpdatedText(updatedTime) end
         end)
 
@@ -225,17 +265,21 @@ return function(GUI, GuiData, page, Options)
 
     Refresh()
 
-    -- Keep the "x minutes ago" parts current.
+    -- Keep the "x ago" parts current (every second, since it goes down to seconds).
+    RefreshTimes = function()
+        for _, t in ipairs(timeLabels) do
+            local dt = t.Get()
+            if dt and t.Label.Parent then
+                local text = UpdatedText(dt)
+                t.Label.Text = t.Prefix and (t.Prefix .. text:gsub("^L", "l")) or text
+            end
+        end
+    end
+
     task.spawn(function()
         while frame.Parent do
-            task.wait(30)
-            for _, t in ipairs(timeLabels) do
-                local dt = t.Get()
-                if dt and t.Label.Parent then
-                    local text = UpdatedText(dt)
-                    t.Label.Text = t.Prefix and (t.Prefix .. text:gsub("^L", "l")) or text
-                end
-            end
+            task.wait(1)
+            RefreshTimes()
         end
     end)
 
