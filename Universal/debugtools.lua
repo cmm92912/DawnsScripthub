@@ -157,9 +157,14 @@ return function(Dawn, tools)
 
     local HOOKED_METHODS = {FireServer = true, InvokeServer = true, Fire = true, Invoke = true, Kick = true, kick = true}
 
-    if type(hookmetamethod) == "function" then
-        local old
-        old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+    -- The hook is only put in while the Remote spy or the Kick catcher is on, and taken out
+    -- when both are off: some games (Linglox) bait for namecall hooks and kick right away.
+    local old, hooked = nil, false
+    local function SetHook(want)
+        if type(hookmetamethod) ~= "function" then return end
+        if want and not hooked then
+            hooked = true
+            old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             if alive and #hooks > 0 and not checkcaller() then
                 local method = getnamecallmethod()
                 if not HOOKED_METHODS[method] then return old(self, ...) end
@@ -171,8 +176,16 @@ return function(Dawn, tools)
                 end
             end
             return old(self, ...)
-        end))
+            end))
+        elseif not want and hooked and old then
+            hooked = false
+            pcall(hookmetamethod, game, "__namecall", old)
+        end
     end
+    local function UpdateHook()
+        SetHook(alive and (settings.SpyOn or settings.KickCatch) and true or false)
+    end
+    Dawn.AddCleanup(function() SetHook(false) end)
 
     local order = 10
     local function NextOrder() order = order + 1 return order end
@@ -509,6 +522,7 @@ return function(Dawn, tools)
 
     ui.Toggle(spySection, "Spy on remotes (outgoing + the script that sent it)", settings, "SpyOn", 2, function(on)
         if on then spyStart = os.clock() end
+        UpdateHook()
     end)
     ui.Toggle(spySection, "Also log incoming (server -> you)", settings, "SpyIncoming", 3, UpdateIncoming)
     local ignoreField = Field(spySection, "Ignore remotes by name (comma separated)", 4, settings.SpyIgnore)
@@ -679,7 +693,9 @@ return function(Dawn, tools)
             return true
         end
     end)
-    ui.Toggle(kcSection, "Catch kicks", settings, "KickCatch", 2)
+    ui.Toggle(kcSection, "Catch kicks", settings, "KickCatch", 2, function() UpdateHook() end)
+    -- Saved as on from last time: hook again now. Off by default, so nothing is hooked on join.
+    UpdateHook()
     ui.Button(kcSection, "Save kick log", 3, function()
         local p = WriteFile("Kicks", table.concat(kcLog.All(), "\n"))
         Notify("Kick log", "Saved to " .. tostring(p))

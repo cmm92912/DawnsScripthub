@@ -159,8 +159,13 @@ return function(Dawn, parent, order)
         return out
     end
 
-    if type(hookmetamethod) == "function" then
-        local old
+    -- Only hooked while there are rules and remapping is on (Linglox-style games bait for
+    -- namecall hooks and kick right away).
+    local old, hooked = nil, false
+    local function SetHook(want)
+        if type(hookmetamethod) ~= "function" then return end
+        if want and not hooked then
+        hooked = true
         old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             if not checkcaller() and Active() then
                 local m = getnamecallmethod()
@@ -191,6 +196,10 @@ return function(Dawn, parent, order)
             end
             return old(self, ...)
         end))
+        elseif not want and hooked and old then
+            hooked = false
+            pcall(hookmetamethod, game, "__namecall", old)
+        end
     end
 
     -- Binds that already existed: blocked keys get sunk above them.
@@ -211,6 +220,7 @@ return function(Dawn, parent, order)
 
     local function Apply()
         Rebuild()
+        SetHook(Active())
         if Active() then Scan() else Unwrap() end
         UpdateSink()
     end
@@ -311,6 +321,7 @@ return function(Dawn, parent, order)
     return {
         Destroy = function()
             alive = false
+            SetHook(false)
             Unwrap()
             pcall(function() ContextActionService:UnbindAction(SINK_ACTION) end)
         end,
