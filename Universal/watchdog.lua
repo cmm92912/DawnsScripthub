@@ -80,8 +80,11 @@ state = {
 }
 Env[KEY] = state
 
+state.Frames = 0
+state.BeatFrame = 0
 function state.Beat()
     state.LastBeat = os.clock()
+    state.BeatFrame = state.Frames
 end
 
 local startClock = os.clock()
@@ -177,7 +180,6 @@ local function GuiParent()
 end
 
 local function FreeMouse()
-    pcall(RunService.UnbindFromRenderStep, RunService, "DawnsMenuMouseUnlock")
     pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.Default end)
     pcall(function() UserInputService.MouseIconEnabled = true end)
 end
@@ -427,6 +429,12 @@ OpenRecovery = function(reason)
                 end
             end
         end)
+        pcall(function()
+            local open = state.Info and state.Info.IsVisible and state.Info.IsVisible()
+            if not open then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            end
+        end)
         state.Note("ACTION", "Recovery menu closed with Ctrl + Shift + End")
     end
 
@@ -524,6 +532,7 @@ end)
 local frameTimes, lowSince = {}, nil
 pcall(function()
     table.insert(state.Conns, RunService.RenderStepped:Connect(function(dt)
+        state.Frames = state.Frames + 1
         frameTimes[#frameTimes + 1] = dt
         if #frameTimes > 60 then table.remove(frameTimes, 1) end
     end))
@@ -598,7 +607,8 @@ task.spawn(function()
 
 
         -- Heartbeat.
-        if live and now - state.LastBeat > CRASH_AFTER then
+        -- only if the game itself kept drawing frames (a lag spike freezes everything, menu included)
+        if live and now - state.LastBeat > CRASH_AFTER and state.Frames - state.BeatFrame > 120 then
             OpenRecovery(("The menu stopped responding for %d seconds."):format(math.floor(now - state.LastBeat)))
         end
 
