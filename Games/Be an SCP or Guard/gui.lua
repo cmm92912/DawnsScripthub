@@ -233,6 +233,7 @@ return function(tab)
     if type(settings.FreezeRange) ~= "number" then settings.FreezeRange = 80 end
     if settings.Safe096 == nil then settings.Safe096 = false end
     if settings.SilentAim == nil then settings.SilentAim = false end
+    if settings.AimDebug == nil then settings.AimDebug = false end
     if type(settings.AimFov) ~= "number" then settings.AimFov = 200 end
     if settings.AimHead == nil then settings.AimHead = true end
     if settings.AimVisible == nil then settings.AimVisible = true end
@@ -311,20 +312,33 @@ return function(tab)
             end
             if self == gun and settings.SilentAim then
                 local kind, buf, players_, parts = ...
-                if kind == "shoot" and type(buffer) == "table" and typeof(buf) == "buffer" and type(players_) == "table" then
-                    local okLen, len = pcall(buffer.len, buf)
-                    local count = okLen and len >= 13 and buffer.readu8(buf, 0) or 0
-                    if count > 0 and len == 13 + 12 * count then
-                        local ok, target = pcall(PickTarget)
-                        if ok and target then
-                            local pos = target.Part.Position
+                if kind == "shoot" then
+                    local ok, target = pcall(PickTarget)
+                    local okLen, len = false, 0
+                    if type(buffer) == "table" and typeof(buf) == "buffer" then okLen, len = pcall(buffer.len, buf) end
+                    local count = (okLen and len >= 13) and buffer.readu8(buf, 0) or 0
+                    if settings.AimDebug then
+                        Dawn.Log("Event", ("[SCPG aim] shoot: buf len=%s count=%s target=%s players=%s parts=%s"):format(
+                            tostring(len), tostring(count), ok and target and target.Player.Name or "none",
+                            type(players_) == "table" and "table" or typeof(players_),
+                            type(parts) == "table" and "table" or typeof(parts)))
+                    end
+                    if ok and target then
+                        local pos = target.Part.Position
+                        -- The server works out hits from the hit tables the gun sends, so point
+                        -- every pellet entry at the target even if the buffer format changed.
+                        local n = (count > 0) and count or (type(players_) == "table" and #players_) or 1
+                        for i = 1, math.max(1, n) do
+                            if type(players_) == "table" then players_[i] = target.Player end
+                            if type(parts) == "table" then parts[i] = target.Part end
+                        end
+                        -- Rewrite the buffer's pellet positions only when the format still matches.
+                        if count > 0 and len == 13 + 12 * count then
                             for i = 0, count - 1 do
                                 local at = 13 + 12 * i
                                 buffer.writef32(buf, at, pos.X)
                                 buffer.writef32(buf, at + 4, pos.Y)
                                 buffer.writef32(buf, at + 8, pos.Z)
-                                players_[i + 1] = target.Player
-                                if type(parts) == "table" then parts[i + 1] = target.Part end
                             end
                         end
                     end
@@ -539,8 +553,9 @@ return function(tab)
     ui.Slider(guns, "Aim circle size (px)", settings, "AimFov", 2, {Min = 30, Max = 800}, Save)
     ui.Toggle(guns, "Aim for the head", settings, "AimHead", 3, Save)
     ui.Toggle(guns, "Only targets with nothing in the way", settings, "AimVisible", 4, Save)
+    ui.Toggle(guns, "Debug: log each shot (Settings > Console)", settings, "AimDebug", 5, Save)
     ui.Label(guns, "Your gun tells the server what each pellet hit, so this rewrites that to the target. "
-        .. "Enemies follow the game's own rule: Guard/MTF vs SCP.", 5, {Faded = true, Height = 44})
+        .. "Enemies follow the game's own rule: Guard/MTF vs SCP.", 6, {Faded = true, Height = 44})
 
     local scps = ui.Section(combatList, "SCPs (as Guard / MTF)", 2, "SCPG.SCPs", true)
     ui.Toggle(scps, "Keep SCP-173 frozen while it's in range (even behind you)", settings, "Freeze173", 1, Save)
