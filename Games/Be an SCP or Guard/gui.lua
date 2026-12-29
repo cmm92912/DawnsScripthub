@@ -296,6 +296,21 @@ return function(tab)
         return best
     end
 
+    -- The target is picked on OUR thread (the loop below), not inside the hook. Potassium blocks
+    -- heavy Instance work (raycasts, camera, mouse) on the game's fire thread with a "lacking
+    -- capability" error, which broke firing. The hook only reads this snapshot and writes data.
+    local silentTarget = nil -- {Player = Player, Part = Instance, Pos = Vector3}
+    local targetLoop = RunService.Heartbeat:Connect(function()
+        if not settings.SilentAim then silentTarget = nil return end
+        local ok, t = pcall(PickTarget)
+        if ok and t and t.Part and t.Part.Parent then
+            silentTarget = {Player = t.Player, Part = t.Part, Pos = t.Part.Position}
+        else
+            silentTarget = nil
+        end
+    end)
+    tab:Add(function() targetLoop:Disconnect() end)
+
     -- One __namecall hook: drops 096's trigger reports, and points shots at the target.
     local hookAlive = true
     tab:Add(function() hookAlive = false end)
@@ -312,37 +327,33 @@ return function(tab)
             end
             if self == gun and settings.SilentAim then
                 local kind, buf, players_, parts = ...
-                if kind == "shoot" then
-                    local ok, target = pcall(PickTarget)
-                    local okLen, len = false, 0
-                    if type(buffer) == "table" and typeof(buf) == "buffer" then okLen, len = pcall(buffer.len, buf) end
-                    local count = (okLen and len >= 13) and buffer.readu8(buf, 0) or 0
+                local target = silentTarget
+                -- Everything here is pure data (no Instance methods), wrapped so it can never
+                -- break the gun's own fire call.
+                pcall(function()
+                    if kind ~= "shoot" then return end
+                    local len = (type(buffer) == "table" and typeof(buf) == "buffer") and buffer.len(buf) or 0
+                    local count = len >= 13 and buffer.readu8(buf, 0) or 0
                     if settings.AimDebug then
-                        Dawn.Log("Event", ("[SCPG aim] shoot: buf len=%s count=%s target=%s players=%s parts=%s"):format(
-                            tostring(len), tostring(count), ok and target and target.Player.Name or "none",
-                            type(players_) == "table" and "table" or typeof(players_),
-                            type(parts) == "table" and "table" or typeof(parts)))
+                        Dawn.Log("Event", ("[SCPG aim] shoot: len=%s count=%s target=%s"):format(
+                            tostring(len), tostring(count), target and "yes" or "none"))
                     end
-                    if ok and target then
-                        local pos = target.Part.Position
-                        -- The server works out hits from the hit tables the gun sends, so point
-                        -- every pellet entry at the target even if the buffer format changed.
-                        local n = (count > 0) and count or (type(players_) == "table" and #players_) or 1
-                        for i = 1, math.max(1, n) do
-                            if type(players_) == "table" then players_[i] = target.Player end
-                            if type(parts) == "table" then parts[i] = target.Part end
-                        end
-                        -- Rewrite the buffer's pellet positions only when the format still matches.
-                        if count > 0 and len == 13 + 12 * count then
-                            for i = 0, count - 1 do
-                                local at = 13 + 12 * i
-                                buffer.writef32(buf, at, pos.X)
-                                buffer.writef32(buf, at + 4, pos.Y)
-                                buffer.writef32(buf, at + 8, pos.Z)
-                            end
+                    if not target then return end
+                    local pos = target.Pos
+                    local n = (count > 0) and count or (type(players_) == "table" and #players_) or 1
+                    for i = 1, math.max(1, n) do
+                        if type(players_) == "table" then players_[i] = target.Player end
+                        if type(parts) == "table" then parts[i] = target.Part end
+                    end
+                    if count > 0 and len == 13 + 12 * count then
+                        for i = 0, count - 1 do
+                            local at = 13 + 12 * i
+                            buffer.writef32(buf, at, pos.X)
+                            buffer.writef32(buf, at + 4, pos.Y)
+                            buffer.writef32(buf, at + 8, pos.Z)
                         end
                     end
-                end
+                end)
             end
             return old(self, ...)
         end
