@@ -838,6 +838,68 @@ return function(GUI, page, Options)
         end
     })
 
+    -- World
+
+    -- Fullbright: lights the whole map. Many games keep driving Lighting every frame, so it's
+    -- re-applied on RenderStep while on. Turning it off puts back the exact values we captured
+    -- when it was turned on, so it's instantly normal again.
+    local Lighting = game:GetService("Lighting")
+    local fbProps = {
+        Brightness = 2,
+        ClockTime = 14,
+        FogEnd = 1e9,
+        FogStart = 0,
+        GlobalShadows = false,
+        Ambient = Color3.fromRGB(140, 140, 140),
+        OutdoorAmbient = Color3.fromRGB(140, 140, 140),
+        ExposureCompensation = 0.5,
+    }
+    local fbOrig = nil      -- captured Lighting values
+    local fbAtmos = nil     -- {inst, Density, Haze} if an Atmosphere was dimmed
+
+    Feature("Fullbright", {
+        Name = "Fullbright",
+        Section = "World",
+
+        Start = function()
+            if not fbOrig then
+                fbOrig = {}
+                for prop in pairs(fbProps) do
+                    pcall(function() fbOrig[prop] = Lighting[prop] end)
+                end
+            end
+        end,
+
+        RenderStep = function()
+            for prop, value in pairs(fbProps) do
+                pcall(function()
+                    if Lighting[prop] ~= value then Lighting[prop] = value end
+                end)
+            end
+            -- A dark atmosphere (fog) hides the map even with full lighting; thin it out.
+            local atmos = Lighting:FindFirstChildOfClass("Atmosphere")
+            if atmos then
+                if not fbAtmos then
+                    fbAtmos = {Inst = atmos, Density = atmos.Density, Haze = atmos.Haze}
+                end
+                if atmos.Density > 0.3 then pcall(function() atmos.Density = 0.3 end) end
+            end
+        end,
+
+        Stop = function()
+            if fbOrig then
+                for prop, value in pairs(fbOrig) do
+                    pcall(function() Lighting[prop] = value end)
+                end
+                fbOrig = nil
+            end
+            if fbAtmos and fbAtmos.Inst and fbAtmos.Inst.Parent then
+                pcall(function() fbAtmos.Inst.Density = fbAtmos.Density end)
+            end
+            fbAtmos = nil
+        end
+    })
+
     -- Character
 
     local RAGDOLL_STATES = {
@@ -1433,7 +1495,7 @@ return function(GUI, page, Options)
     local list = ui.ScrollPage(page, "MovementList")
     local rows = {}
 
-    local SECTIONS = {"Speed", "Flight", "Terrain", "Camera", "Character", "Clips"}
+    local SECTIONS = {"Speed", "Flight", "Terrain", "Camera", "World", "Character", "Clips"}
     local contents = {}
 
     for index, name in ipairs(SECTIONS) do
@@ -1554,6 +1616,11 @@ return function(GUI, page, Options)
     ui.Toggle(contents.Camera, "Scroll to change zoom while zoomed", s, "ZoomScroll", NextOrder("Camera"))
     ui.Toggle(contents.Camera, "ESP follows zoom (labels grow when zoomed in)", s, "ZoomScaleEsp", NextOrder("Camera"))
     Row("ShiftLock")
+
+    -- World
+    Row("Fullbright")
+    ui.Label(contents.World, "Lights the whole map (ignores dark/night lighting and thins heavy fog). Off restores the game's lighting instantly.",
+        NextOrder("World"), {Faded = true, Height = 34})
 
     -- Character
     Row("AntiRagdoll")
