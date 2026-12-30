@@ -142,4 +142,11 @@ return {
         PlaceIds = {13977939077},
         GameIds = {3741075732}
     },
+    {
+        Id = "JobSite",
+        Name = "Job Site",
+        Script = "Games/Job Site/main.lua",
+        PlaceIds = {18794863104},
+        GameIds = {6170143659}
+    },
 }
