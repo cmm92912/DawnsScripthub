@@ -326,34 +326,34 @@ return function(tab)
                 return nil
             end
             if self == gun and settings.SilentAim then
-                local kind, buf, players_, parts = ...
+                -- Shoot format (2026-12-31 update): no more buffer. Two shapes:
+                --   normal gun:   ("shoot", originPos, {hitPositions}, {hitPlayers}, {hitParts})
+                --   flamethrower: ("shoot", hitPosition)
+                -- We point every hit entry at the target. The tables are mutated in place (pure
+                -- assignment, no Instance methods, safe on the game's thread); the single-position
+                -- flame shot is re-sent with the target position.
+                local kind, a2, a3, a4, a5 = ...
                 local target = silentTarget
-                -- Everything here is pure data (no Instance methods), wrapped so it can never
-                -- break the gun's own fire call.
-                pcall(function()
-                    if kind ~= "shoot" then return end
-                    local len = (type(buffer) == "table" and typeof(buf) == "buffer") and buffer.len(buf) or 0
-                    local count = len >= 13 and buffer.readu8(buf, 0) or 0
-                    if settings.AimDebug then
-                        Dawn.Log("Event", ("[SCPG aim] shoot: len=%s count=%s target=%s"):format(
-                            tostring(len), tostring(count), target and "yes" or "none"))
-                    end
-                    if not target then return end
-                    local pos = target.Pos
-                    local n = (count > 0) and count or (type(players_) == "table" and #players_) or 1
-                    for i = 1, math.max(1, n) do
-                        if type(players_) == "table" then players_[i] = target.Player end
-                        if type(parts) == "table" then parts[i] = target.Part end
-                    end
-                    if count > 0 and len == 13 + 12 * count then
-                        for i = 0, count - 1 do
-                            local at = 13 + 12 * i
-                            buffer.writef32(buf, at, pos.X)
-                            buffer.writef32(buf, at + 4, pos.Y)
-                            buffer.writef32(buf, at + 8, pos.Z)
+                if kind == "shoot" and target then
+                    if type(a3) == "table" then
+                        local ok = pcall(function()
+                            for i = 1, #a3 do
+                                a3[i] = target.Pos
+                                if type(a4) == "table" then a4[i] = target.Player end
+                                if type(a5) == "table" then a5[i] = target.Part end
+                            end
+                        end)
+                        if settings.AimDebug then
+                            Dawn.Log("Event", ("[SCPG aim] shoot(multi): pellets=%s ok=%s target=yes"):format(tostring(#a3), tostring(ok)))
                         end
+                        return old(self, ...)
+                    elseif typeof(a2) == "Vector3" then
+                        if settings.AimDebug then Dawn.Log("Event", "[SCPG aim] shoot(single): target=yes") end
+                        return old(self, "shoot", target.Pos)
                     end
-                end)
+                elseif kind == "shoot" and settings.AimDebug then
+                    Dawn.Log("Event", ("[SCPG aim] shoot: target=none (a3=%s a2=%s)"):format(type(a3), typeof(a2)))
+                end
             end
             return old(self, ...)
         end
