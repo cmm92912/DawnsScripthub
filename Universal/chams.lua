@@ -248,29 +248,51 @@ return function(screenParent)
     local function Step()
         local cam = Workspace.CurrentCamera
         if not cam then return end
-        for _, l in pairs(layers) do
-            l.Fill.CurrentCamera = cam
+
+        -- If our ScreenGui got cleaned up (a menu reload, the game wiping CoreGui, dying), rebuild it.
+        -- Without this the layers below point at destroyed viewports and the whole step used to abort
+        -- every frame, freezing all chams until you toggled the feature off and back on.
+        if not (gui and gui.Parent) then
+            Setup()
+            for _, entry in pairs(entries) do entry.Dirty = true end
+        end
+
+        for key, l in pairs(layers) do
+            if l.Fill and l.Fill.Parent then
+                l.Fill.CurrentCamera = cam
+            else
+                layers[key] = nil
+            end
         end
 
         if os.clock() - lastPick > REPICK_EVERY then
             lastPick = os.clock()
-            Repick(cam)
+            pcall(Repick, cam)
         end
 
+        -- Rebuilds are throttled: at most a few entries rebuild per frame, and an entry rebuilds
+        -- at most a few times a second. Otherwise a crowd respawning (or you dying) storms every
+        -- cham into rebuilding on one frame and freezes the game.
+        local now = os.clock()
+        local rebuildBudget = 3
         for _, entry in pairs(entries) do
             if entry.Enabled and not entry.Real then
-                if entry.Dirty then
-                    Rebuild(entry)
-                    ApplyLook(entry)
-                end
-                for _, pair in ipairs(entry.Parts) do
-                    local part = pair.Part
-                    if part.Parent then
-                        pair.Fill.CFrame = part.CFrame
-                    else
-                        entry.Dirty = true
+                pcall(function()
+                    if entry.Dirty and rebuildBudget > 0 and (now - (entry.LastRebuild or 0)) > 0.2 then
+                        entry.LastRebuild = now
+                        rebuildBudget = rebuildBudget - 1
+                        Rebuild(entry)
+                        ApplyLook(entry)
                     end
-                end
+                    for _, pair in ipairs(entry.Parts) do
+                        local part = pair.Part
+                        if part.Parent then
+                            pair.Fill.CFrame = part.CFrame
+                        else
+                            entry.Dirty = true
+                        end
+                    end
+                end)
             end
         end
     end

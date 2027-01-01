@@ -526,20 +526,24 @@ return function(GUI, GuiData, page, Options)
         local viewport = camera.ViewportSize
         local seen = {}
 
-        for _, item in ipairs(Collect()) do
-            local model, player = item[1], item[2]
-            local target = GetTarget(model, player)
+        local okCollect, list = pcall(Collect)
+        if okCollect and type(list) == "table" then
+            for _, item in ipairs(list) do
+                local model, player = item[1], item[2]
+                local okT, target = pcall(GetTarget, model, player)
+                if okT and target then
+                    seen[model] = true
 
-            seen[model] = true
+                    local ok, err = pcall(UpdateTarget, target, camera, viewport)
 
-            local ok, err = pcall(UpdateTarget, target, camera, viewport)
+                    if not ok then
+                        pcall(HideTarget, target)
 
-            if not ok then
-                HideTarget(target)
-
-                if not target.Warned then
-                    target.Warned = true
-                    log("Warning", "ESP couldn't draw " .. model.Name .. ": " .. tostring(err))
+                        if not target.Warned then
+                            target.Warned = true
+                            log("Warning", "ESP couldn't draw " .. model.Name .. ": " .. tostring(err))
+                        end
+                    end
                 end
             end
         end
@@ -547,9 +551,9 @@ return function(GUI, GuiData, page, Options)
         for model, target in pairs(targets) do
             if not seen[model] then
                 if model.Parent == nil then
-                    RemoveTarget(model)
+                    pcall(RemoveTarget, model)
                 else
-                    HideTarget(target)
+                    pcall(HideTarget, target)
                 end
             end
         end
