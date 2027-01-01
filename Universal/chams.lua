@@ -29,7 +29,6 @@
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
-local OUTLINE_PX = 2.5       -- outline width on screen, like a Highlight's
 local REAL_LIMIT = 31        -- Roblox's Highlight limit
 local REPICK_EVERY = 0.5     -- seconds between choosing which chams are real Highlights
 
@@ -38,7 +37,7 @@ return function(screenParent)
     local mode = "Hybrid"
 
     local gui, conn
-    local layers = {} -- [key] = {Fill, Outline, FillWorld, OutlineWorld}
+    local layers = {} -- [key] = {Fill, FillWorld}
     local entries = {} -- [proxy] = entry
     local count = 0
     local lastPick = 0
@@ -73,15 +72,18 @@ return function(screenParent)
         return v, world
     end
 
+    -- Dawn chams (the ones past the Highlight limit) are a flat solid silhouette: one coloured
+    -- copy of each part, seen through walls. No outline layer - the old pixel-grown outline blew
+    -- small/mesh parts up into huge shapes. The closest 31 still use real Highlights (with the
+    -- proper outline), so near targets look exact.
     local layerOrder = 0
-    local function Layer(fillT, outlineT)
-        local key = ("%.3f|%.3f"):format(fillT, outlineT)
+    local function Layer(fillT)
+        local key = ("%.3f"):format(fillT)
         local l = layers[key]
         if l and l.Fill.Parent then return l end
-        layerOrder = layerOrder + 2
-        local outline, outlineWorld = Viewport("Outline " .. key, layerOrder, outlineT)
-        local fill, fillWorld = Viewport("Fill " .. key, layerOrder + 1, fillT)
-        l = {Fill = fill, Outline = outline, FillWorld = fillWorld, OutlineWorld = outlineWorld}
+        layerOrder = layerOrder + 1
+        local fill, fillWorld = Viewport("Fill " .. key, layerOrder, fillT)
+        l = {Fill = fill, FillWorld = fillWorld}
         layers[key] = l
         return l
     end
@@ -139,20 +141,6 @@ return function(screenParent)
         return copy
     end
 
-    -- Grow the outline copy by `pad` studs on every side, per axis, so it hugs the shape.
-    local function Grow(pair, pad)
-        local s = pair.Size
-        local factor = Vector3.new(
-            (s.X + pad * 2) / math.max(s.X, 0.01),
-            (s.Y + pad * 2) / math.max(s.Y, 0.01),
-            (s.Z + pad * 2) / math.max(s.Z, 0.01))
-        if pair.Mesh then
-            pair.Mesh.Scale = pair.MeshScale * factor
-        else
-            pair.Outline.Size = s * factor
-        end
-    end
-
     local function Visible(part)
         return part.Transparency < 0.99 and part.Name ~= "HumanoidRootPart"
     end
@@ -160,7 +148,6 @@ return function(screenParent)
     local function ClearCopies(entry)
         for _, pair in ipairs(entry.Parts) do
             pair.Fill:Destroy()
-            pair.Outline:Destroy()
         end
         table.clear(entry.Parts)
     end
@@ -169,23 +156,16 @@ return function(screenParent)
         ClearCopies(entry)
         local adornee = entry.Adornee
         if not adornee or not adornee.Parent then return end
-        local layer = Layer(entry.FillTransparency, entry.OutlineTransparency)
+        local layer = Layer(entry.FillTransparency)
         entry.Layer = layer
         local list = adornee:IsA("BasePart") and {adornee} or adornee:GetDescendants()
         for _, part in ipairs(list) do
             if part:IsA("BasePart") and Visible(part) then
                 local fill = CopyPart(part)
-                local outline = fill and CopyPart(part)
-                if fill and outline then
+                if fill then
                     fill.Color = entry.FillColor
-                    outline.Color = entry.OutlineColor
                     fill.Parent = layer.FillWorld
-                    outline.Parent = layer.OutlineWorld
-                    local mesh = outline:FindFirstChildOfClass("SpecialMesh")
-                    table.insert(entry.Parts, {
-                        Part = part, Fill = fill, Outline = outline, Size = part.Size,
-                        Mesh = mesh, MeshScale = mesh and mesh.Scale, Pad = -1,
-                    })
+                    table.insert(entry.Parts, {Part = part, Fill = fill})
                 end
             end
         end
@@ -224,17 +204,15 @@ return function(screenParent)
             SetReal(entry, true)
             return
         end
-        -- a new transparency means a different layer pair
-        if entry.Layer and entry.LayerKey ~= ("%.3f|%.3f"):format(entry.FillTransparency, entry.OutlineTransparency) then
+        -- a new transparency means a different layer
+        if entry.Layer and entry.LayerKey ~= ("%.3f"):format(entry.FillTransparency) then
             entry.Dirty = true
         end
-        entry.LayerKey = ("%.3f|%.3f"):format(entry.FillTransparency, entry.OutlineTransparency)
+        entry.LayerKey = ("%.3f"):format(entry.FillTransparency)
         local on = entry.Enabled
         for _, pair in ipairs(entry.Parts) do
             pair.Fill.Color = entry.FillColor
-            pair.Outline.Color = entry.OutlineColor
             pair.Fill.Transparency = on and 0 or 1
-            pair.Outline.Transparency = on and 0 or 1
         end
     end
 
@@ -272,18 +250,12 @@ return function(screenParent)
         if not cam then return end
         for _, l in pairs(layers) do
             l.Fill.CurrentCamera = cam
-            l.Outline.CurrentCamera = cam
         end
 
         if os.clock() - lastPick > REPICK_EVERY then
             lastPick = os.clock()
             Repick(cam)
         end
-
-        -- studs per pixel at 1 stud away
-        local viewHeight = math.max(cam.ViewportSize.Y, 1)
-        local perStud = 2 * math.tan(math.rad(cam.FieldOfView) / 2) / viewHeight
-        local camPos = cam.CFrame.Position
 
         for _, entry in pairs(entries) do
             if entry.Enabled and not entry.Real then
@@ -294,15 +266,7 @@ return function(screenParent)
                 for _, pair in ipairs(entry.Parts) do
                     local part = pair.Part
                     if part.Parent then
-                        local cf = part.CFrame
-                        pair.Fill.CFrame = cf
-                        pair.Outline.CFrame = cf
-                        -- keep the outline OUTLINE_PX wide on screen
-                        local pad = (cf.Position - camPos).Magnitude * perStud * OUTLINE_PX
-                        if math.abs(pad - pair.Pad) > pair.Pad * 0.08 + 0.002 then
-                            pair.Pad = pad
-                            Grow(pair, pad)
-                        end
+                        pair.Fill.CFrame = part.CFrame
                     else
                         entry.Dirty = true
                     end
