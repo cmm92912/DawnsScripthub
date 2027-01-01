@@ -149,4 +149,11 @@ return {
         PlaceIds = {18794863104},
         GameIds = {6170143659}
     },
+    {
+        Id = "ObbyThingamasilly",
+        Name = "obby with a thingamasilly at the end!!",
+        Script = "Games/Obby Thingamasilly/main.lua",
+        PlaceIds = {99497171199324},
+        GameIds = {8413523250}
+    },
 }
