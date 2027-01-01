@@ -568,11 +568,48 @@ return function(tab)
     end)
     tab:Add(function() espConn:Disconnect() end)
 
+    -- Strip the game's own SCP outline (the "HighlightEnemy" it sticks on enemy SCPs), so only
+    -- Dawn's chams show. Disabled (not destroyed) and re-applied, restored when turned off.
+    if settings.StripGameEsp == nil then settings.StripGameEsp = false end
+    local strippedHighlights = {}
+    local function StripPass()
+        for _, inst in ipairs(Workspace:GetDescendants()) do
+            if inst:IsA("Highlight") and inst.Name == "HighlightEnemy" and inst.Enabled then
+                strippedHighlights[inst] = true
+                inst.Enabled = false
+            end
+        end
+    end
+    local stripAdded = Workspace.DescendantAdded:Connect(function(inst)
+        if settings.StripGameEsp and inst:IsA("Highlight") and inst.Name == "HighlightEnemy" then
+            strippedHighlights[inst] = true
+            inst.Enabled = false
+        end
+    end)
+    tab:Add(function()
+        stripAdded:Disconnect()
+        for h in pairs(strippedHighlights) do if h.Parent then pcall(function() h.Enabled = true end) end end
+    end)
+    task.spawn(function()
+        while holderAlive ~= false do
+            if settings.StripGameEsp then pcall(StripPass) end
+            task.wait(0.5)
+        end
+    end)
+
     ui.Toggle(section, "SCP-173 teleport range (red = it can teleport onto you)", settings, "Range173", 5, Save)
     ui.Toggle(section, "SCP-106 portals and traps", settings, "Esp106", 6, Save)
-    ui.Label(section, "173's range is 40 studs in every direction, floors above and below included. Red = "
-        .. "you're in range and standing on floor it can land on. Yellow = in range but you're off the floor.",
-        7, {Faded = true, Height = 44})
+    ui.Toggle(section, "Strip the game's SCP outline (show only Dawn chams)", settings, "StripGameEsp", 7, function()
+        Save()
+        if settings.StripGameEsp then
+            pcall(StripPass)
+        else
+            for h in pairs(strippedHighlights) do if h.Parent then pcall(function() h.Enabled = true end) end end
+            table.clear(strippedHighlights)
+        end
+    end)
+    ui.Label(section, "173's range is a flat circle on its floor: green normally, red when it can teleport to you (with a little edge leniency).",
+        8, {Faded = true, Height = 44})
 
 
     local combatPage = tab:AddTop("Combat", "Combat")
