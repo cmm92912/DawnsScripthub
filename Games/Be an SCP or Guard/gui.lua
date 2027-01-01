@@ -397,6 +397,9 @@ return function(tab)
 
     local CollectionService = game:GetService("CollectionService")
     local TELEPORT_RANGE = 40
+    -- Leniency: 173 teleports to within TELEPORT_RANGE, then its body + yours can still touch, so
+    -- you're in danger a bit past the exact radius (edge teleport + reach).
+    local KILL_LENIENCY = 6
 
     if settings.Range173 == nil then settings.Range173 = true end
     if settings.Esp106 == nil then settings.Esp106 = true end
@@ -417,18 +420,28 @@ return function(tab)
         return hit ~= nil and CollectionService:HasTag(hit.Instance, "Floor")
     end
 
-    local rings = {} -- [scp173 model] = {Sphere, Label, Text}
+    local rings = {} -- [scp173 model] = {Disc, Label, Text}
+
+    -- Where 173's floor is, so the circle sits on the ground it's standing on.
+    local function FloorUnder(root)
+        rayDown.FilterDescendantsInstances = {root.Parent}
+        local hit = Workspace:Raycast(root.Position, Vector3.new(0, -60, 0), rayDown)
+        return hit and hit.Position.Y or (root.Position.Y - 3)
+    end
 
     local function Ring(model, root)
         local r = rings[model]
         if r then return r end
-        local s = Instance.new("SphereHandleAdornment")
-        s.Adornee = root
-        s.Radius = TELEPORT_RANGE
-        s.AlwaysOnTop = false
-        s.ZIndex = 1
-        s.Transparency = 0.88
-        s.Parent = espGui
+        -- A flat translucent disc on the ground (filled cylinder, thin), radius = teleport range.
+        local disc = Instance.new("CylinderHandleAdornment")
+        disc.Adornee = root
+        disc.Radius = TELEPORT_RANGE
+        disc.Height = 0.2
+        disc.Angle = 360
+        disc.AlwaysOnTop = false
+        disc.ZIndex = 1
+        disc.Transparency = 0.6
+        disc.Parent = espGui
         local b = Instance.new("BillboardGui")
         b.Adornee = root
         b.AlwaysOnTop = true
@@ -442,14 +455,14 @@ return function(tab)
         t.TextSize = 14
         t.TextStrokeTransparency = 0.3
         t.Parent = b
-        r = {Sphere = s, Label = b, Text = t}
+        r = {Disc = disc, Label = b, Text = t}
         rings[model] = r
         return r
     end
 
     local function DropRing(model)
         local r = rings[model]
-        if r then r.Sphere:Destroy() r.Label:Destroy() rings[model] = nil end
+        if r then r.Disc:Destroy() r.Label:Destroy() rings[model] = nil end
     end
 
     local trapTags = {} -- [instance] = billboard
@@ -493,19 +506,25 @@ return function(tab)
             local meOnFloor = OnFloor(me)
             for _, m in ipairs(Workspace:GetChildren()) do
                 if m.Name == "SCP-173" and m ~= me then
-                    local root = m:FindFirstChild("HumanoidRootPart")
+                    local hum = m:FindFirstChildOfClass("Humanoid")
+                    local root = m:FindFirstChild("HumanoidRootPart") or (hum and hum.RootPart) or m.PrimaryPart
                     if root then
                         keep[m] = true
                         local r = Ring(m, root)
+                        -- drop the disc onto the floor 173 is standing on
+                        local floorY = FloorUnder(root)
+                        r.Disc.CFrame = CFrame.new(0, (floorY + 0.1) - root.Position.Y, 0) * CFrame.Angles(math.rad(90), 0, 0)
+
                         local d = myRoot and (myRoot.Position - root.Position).Magnitude or math.huge
-                        local inRange = d <= TELEPORT_RANGE
-                        local danger = inRange and meOnFloor
-                        local color = danger and Color3.fromRGB(255, 40, 40) or (inRange and Color3.fromRGB(255, 200, 60) or Color3.fromRGB(120, 200, 255))
-                        r.Sphere.Color3 = color
-                        r.Sphere.Transparency = danger and 0.75 or 0.9
+                        -- danger = it can teleport within reach of you (3D range + leniency) and you're
+                        -- on a floor it can appear on. Leniency catches edge-of-range kills.
+                        local danger = d <= (TELEPORT_RANGE + KILL_LENIENCY) and meOnFloor
+                        local color = danger and Color3.fromRGB(255, 45, 45) or Color3.fromRGB(70, 230, 90)
+                        r.Disc.Color3 = color
+                        r.Disc.Transparency = danger and 0.45 or 0.6
                         r.Text.TextColor3 = color
                         r.Text.Text = string.format("173 · %dm%s", math.floor(d),
-                            danger and "  CAN KILL YOU" or (inRange and "  in range (you're off-floor)" or ""))
+                            danger and "  CAN KILL YOU" or "")
                     end
                 end
             end

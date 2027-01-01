@@ -4,7 +4,7 @@
 -- Other > Dawn native reads this to show "Latest update: ..., X ago".
 
 return {
-    Hub = 1798766423,
+    Hub = 1798767183,
 
     Games = {
         JobSite = 1798658826,
@@ -12,7 +12,7 @@ return {
         LastLetter = 1798443850,
         BlackHoleCore = 1798435732,
         FleeTheFacility = 1796020589,
-        BeAnSCPOrGuard = 1798766147,
+        BeAnSCPOrGuard = 1798767183,
         DeadRails = 1798434683,
         SweepTheMoon = 1796084728,
         GutsAndBlackpowder = 1796169181,

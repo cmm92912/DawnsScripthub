@@ -392,7 +392,10 @@ return function(GUI, GuiData, page, Options)
     local function UpdateTarget(target, camera, viewport)
         local model = target.Model
         local humanoid = model:FindFirstChildOfClass("Humanoid")
-        local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+        -- humanoid.RootPart is the real root whatever it's named, so custom rigs (SCPs, big
+        -- monsters) with a non-standard root part still show instead of vanishing.
+        local root = model:FindFirstChild("HumanoidRootPart") or (humanoid and humanoid.RootPart)
+            or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 
         if not humanoid or not root or humanoid.Health <= 0 then
             HideTarget(target)
