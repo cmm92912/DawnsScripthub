@@ -59,10 +59,23 @@ return function(tab)
         pcall(function() StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = dur or 5}) end)
         Dawn.Log("Event", title .. ": " .. text)
     end
+    -- Fire a prompt from anywhere: drop its distance/line-of-sight/hold gates for the instant we fire it
+    -- (then restore, so we don't clutter the screen with always-on prompts), and trigger it directly.
+    -- fireproximityprompt already ignores client distance; this also clears the client-side gating. If the
+    -- game's SERVER re-checks how close you are, that part can't be bypassed from here.
     local function firePrompt(p)
-        if typeof(fireproximityprompt) == "function" then
-            pcall(function() fireproximityprompt(p) end)
-        end
+        pcall(function()
+            local oDist, oLOS, oHold = p.MaxActivationDistance, p.RequiresLineOfSight, p.HoldDuration
+            p.MaxActivationDistance = 1e9
+            p.RequiresLineOfSight = false
+            p.HoldDuration = 0
+            if typeof(fireproximityprompt) == "function" then
+                fireproximityprompt(p)
+            end
+            p.MaxActivationDistance = oDist
+            p.RequiresLineOfSight = oLOS
+            p.HoldDuration = oHold
+        end)
     end
     local function want(key) return settings[key] or settings.InstantFix end
 
@@ -168,6 +181,42 @@ return function(tab)
                 end
             end
             task.wait(0.8)
+        end
+    end)
+
+    -- ================= Hide the repair screen while auto handles it =================
+    -- When an auto (or instant) is doing a task, the game still pops the minigame ScreenGui. Our handler
+    -- finishes the fix off the UI event regardless of the screen, so we just keep that screen's ScreenGui
+    -- disabled while its toggle is on, and re-enable it (once) when the toggle goes off so manual still works.
+    local GUI_MAP = {
+        FixFireUI = "AutoFire", FixFireMinigameNew = "AutoFire",
+        FixHoleUI = "AutoHole",
+        FixWindowMinigame = "AutoWindow",
+        OLDFixNavigationUI = "AutoNav", NewNavigationUI = "AutoNav",
+        FixLightMinigame = "AutoLight",
+        BikePumpUI = "AutoO2",
+        FuelUpMinigame = "AutoFuel",
+    }
+    local reenabled = {} -- guis we've forced back on, so we only do it once per off-switch
+    task.spawn(function()
+        while alive do
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            if pg then
+                for guiName, key in pairs(GUI_MAP) do
+                    local g = pg:FindFirstChild(guiName)
+                    if g then
+                        local hideIt = settings[key] or (settings.InstantFix and key ~= "AutoFuel")
+                        if hideIt then
+                            if g.Enabled then pcall(function() g.Enabled = false end) end
+                            reenabled[guiName] = nil
+                        elseif not reenabled[guiName] then
+                            pcall(function() g.Enabled = true end)
+                            reenabled[guiName] = true
+                        end
+                    end
+                end
+            end
+            task.wait(0.15)
         end
     end)
 
