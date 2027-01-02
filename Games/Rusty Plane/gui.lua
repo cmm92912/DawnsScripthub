@@ -3,26 +3,25 @@
 --
 -- PlaceId 107641262558740 / GameId 7514151817.
 --
--- Co-op "keep the rusty plane flying": the server throws problems (engine fire, hull holes, broken nav,
--- dead lights, low cabin air/O2, bad temperature) and players fix them via client-side minigames.
+-- Co-op "keep the rusty plane flying": the server throws problems (fires, hull holes, broken windows,
+-- broken nav, dead lights, low O2, bad temperature, low fuel, missiles, birds) and players fix them via
+-- client-side minigames.
 --
--- ANTI-CHEAT: "NotSpeedAntiCheat" is a LocalScript in your character (workspace.<you>.NotSpeedAntiCheat).
--- Every 2s: if Humanoid.WalkSpeed > 17 then report (FilteringFunction) + LocalPlayer:Kick(). Only speed
--- check, fully client-side -> we keep deleting it so Universal speed works.
+-- HOW FIXING WORKS (learned from live dumps): each fix minigame is client-trusted. You trigger a problem's
+-- ProximityPrompt -> the server sends a "<thing>UI" client event carrying that problem's id -> the minigame
+-- runs locally -> it fires a "fix" remote with the id. The UI event is the key: it only arrives when the
+-- prompt is TRIGGERED (that's why the old "listen for the event" autos only worked when you walked up and
+-- interacted). So hands-free auto = fire the active prompt ourselves, then our handler finishes it:
+--    FixFire prompt  -> FireUI(id)       -> FireFix(id,true); FireFix(id,false); FixFire(id)
+--    PatchNew prompt -> HoleUI(name,id)  -> HoleFix(id)            (name == you)
+--    FixWindowPrompt -> WindowMinigame(id) -> WindowMinigame:FireServer(id,false)
+--    FixNav prompt   -> NavUIEvents       -> FixNav()
+--    FixLights prompt-> LightUIEvent(name)-> FixLight(LightBeingFixed.Value)
+-- We gate prompt-firing on prompt.Enabled, which the game sets true only when the problem is active and
+-- you're eligible (right tool in hand, etc.) -- so this automates the task without bypassing the tool.
 --
--- REPAIRS: every minigame is client-trusted -- it fills a bar/drag locally then fires a "fix" remote
--- with the problem's id to finish. The server announces each problem with a "<thing>UI" client event
--- carrying that id, so we listen and fire the matching fix remote. Mapping (from client code):
---    NavUIEvents        -> FixNav:FireServer()                         (no id)
---    PumpUIEvent / low Air -> workspace.Values.RepumpAirEvent:FireServer()
---    FireUI(id)         -> FixFire:FireServer(id)
---    HoleUI(name,id)    -> HoleFix:FireServer(id)        (name == you)
---    LightUIEvent(name) -> FixLight:FireServer(LightBeingFixed.Value)  (remote in the Light GUI)
---    TempUI / Temperature drift -> ACTempChange:FireServer(true=warmer / false=cooler)
---
--- PERKS: the bird-strike and weather warnings are fired to EVERYONE by the server but the game only shows
--- them if you're the Ornithologist / Meteorologist / ExperiencedPilot class. We just listen unconditionally,
--- so you get the early warning no matter your class.
+-- O2, temperature and fuel are world values we can drive directly/by prompt on a loop.
+-- Bird/weather warnings are broadcast to everyone but only shown to certain classes -- we just listen.
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
@@ -38,14 +37,12 @@ return function(tab)
     local settings = Dawn.GameConfig.Section("RustyPlane")
     ui.Defaults(settings, {
         KillSpeedAC = false,
-        -- auto-repair (per task, fires when the server raises that problem)
-        AutoNav = false, AutoAir = false, AutoFire = false, AutoHole = false, AutoLight = false,
-        -- instant fix: one switch that resolves every task the moment it reaches you
+        AutoFire = false, AutoHole = false, AutoWindow = false, AutoNav = false, AutoLight = false,
         InstantFix = false,
-        -- systems
-        AutoO2 = false, AutoTemp = false, TempTarget = 22,
-        -- perks / warnings
+        AutoO2 = false, AutoTemp = false, TempTarget = 22, AutoFuel = false,
+        AutoDoorstop = false,
         BirdWarn = false, WeatherWarn = false,
+        NoBlackout = false,
     })
 
     local alive = true
@@ -59,18 +56,21 @@ return function(tab)
         end
     end
     local function notify(title, text, dur)
-        pcall(function()
-            StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = dur or 5})
-        end)
+        pcall(function() StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = dur or 5}) end)
         Dawn.Log("Event", title .. ": " .. text)
     end
+    local function firePrompt(p)
+        if typeof(fireproximityprompt) == "function" then
+            pcall(function() fireproximityprompt(p) end)
+        end
+    end
+    local function want(key) return settings[key] or settings.InstantFix end
 
     local page = tab:AddTop("Main", "Main")
     local list = ui.ScrollPage(page, "RustyPlaneMain")
 
     -- ================= Anti-cheat =================
     local ac = ui.Section(list, "Anti-cheat", 1, "RustyPlane.AC", true)
-
     local function KillAC()
         local char = Workspace:FindFirstChild(LocalPlayer.Name)
         local s = char and char:FindFirstChild("NotSpeedAntiCheat")
@@ -85,51 +85,41 @@ return function(tab)
     ui.Toggle(ac, "Kill speed anti-cheat", settings, "KillSpeedAC", 1, function()
         if settings.KillSpeedAC then pcall(KillAC) end
     end)
-    ui.Label(ac, "Deletes the game's client-side speed check (kicks you over WalkSpeed 17) and keeps deleting it each respawn. Set speed in the Universal tab. Local only. Turn off + respawn to get it back.", 2, {Faded = true, Height = 48})
+    ui.Label(ac, "Deletes the client-side speed check (kicks over WalkSpeed 17) and keeps deleting it each respawn. Set speed in the Universal tab. Local only.", 2, {Faded = true, Height = 44})
 
-    -- ================= Repairs =================
-    -- Shared handlers: each fires if its own Auto toggle OR the InstantFix master is on.
-    local rep = ui.Section(list, "Repairs", 2, "RustyPlane.Repair", true)
-
-    local function want(key) return settings[key] or settings.InstantFix end
-
+    -- ================= Completion handlers (fire the fix the moment a task's UI event arrives) =======
+    onClient(R("FireUI"), function(id)
+        if not want("AutoFire") then return end
+        if id == nil then return end
+        local fireFix, fixFire = R("FireFix"), R("FixFire")
+        pcall(function()
+            if fireFix then fireFix:FireServer(id, true) end
+            task.wait(0.05)
+            if fireFix then fireFix:FireServer(id, false) end
+            if fixFire then fixFire:FireServer(id) end
+        end)
+    end)
+    onClient(R("HoleUI"), function(who, id)
+        if not want("AutoHole") then return end
+        if who ~= LocalPlayer.Name or id == nil then return end
+        local fix = R("HoleFix")
+        if fix then pcall(function() fix:FireServer(id) end) end
+    end)
+    onClient(R("WindowMinigame"), function(id)
+        if not want("AutoWindow") then return end
+        if id == nil then return end
+        local w = R("WindowMinigame")
+        if w then pcall(function() w:FireServer(id, false) end) end
+    end)
     onClient(R("NavUIEvents"), function()
         if not want("AutoNav") then return end
         local fix = R("FixNav")
         if fix then pcall(function() fix:FireServer() end) end
     end)
-
-    onClient(R("PumpUIEvent"), function(who)
-        if not want("AutoAir") then return end
-        if who ~= nil and who ~= LocalPlayer.Name then return end
-        local values = Workspace:FindFirstChild("Values")
-        local pump = values and values:FindFirstChild("RepumpAirEvent")
-        if pump then
-            for _ = 1, 12 do
-                if not want("AutoAir") then break end
-                pcall(function() pump:FireServer() end)
-                task.wait(0.08)
-            end
-        end
-    end)
-
-    onClient(R("FireUI"), function(fireId)
-        if not want("AutoFire") then return end
-        local fix = R("FixFire")
-        if fix and fireId ~= nil then pcall(function() fix:FireServer(fireId) end) end
-    end)
-
-    onClient(R("HoleUI"), function(who, holeId)
-        if not want("AutoHole") then return end
-        if who ~= LocalPlayer.Name then return end
-        local fix = R("HoleFix")
-        if fix and holeId ~= nil then pcall(function() fix:FireServer(holeId) end) end
-    end)
-
     onClient(R("LightUIEvent"), function(who)
         if not want("AutoLight") then return end
         if who ~= LocalPlayer.Name then return end
-        task.wait(0.25)
+        task.wait(0.2)
         pcall(function()
             local gui = LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("FixLightMinigame")
             if not gui then return end
@@ -138,83 +128,151 @@ return function(tab)
             if beingFixed and fixLight then fixLight:FireServer(beingFixed.Value) end
         end)
     end)
+    onClient(R("PumpUIEvent"), function(who)
+        if not want("AutoO2") then return end
+        if who ~= nil and who ~= LocalPlayer.Name then return end
+        local values = Workspace:FindFirstChild("Values")
+        local pump = values and values:FindFirstChild("RepumpAirEvent")
+        if pump then for _ = 1, 12 do pcall(function() pump:FireServer() end) task.wait(0.07) end end
+    end)
 
-    ui.Toggle(rep, "Auto-fix navigation", settings, "AutoNav", 1)
-    ui.Toggle(rep, "Auto-refill air / O2 (on alarm)", settings, "AutoAir", 2)
-    ui.Toggle(rep, "Auto-fix fires", settings, "AutoFire", 3)
-    ui.Toggle(rep, "Auto-patch holes", settings, "AutoHole", 4)
+    -- ================= Hands-free prompt driver =================
+    -- Each loop: for every active (Enabled) problem prompt whose auto is on, fire it. That sends the UI
+    -- event, which the handlers above finish. prompt.Enabled is the game's own "this is fixable now" flag.
+    local PROMPT_MAP = {
+        FixFire = "AutoFire",
+        PatchNew = "AutoHole",
+        FixWindowPrompt = "AutoWindow",
+        FixNav = "AutoNav",
+        FixLights = "AutoLight",
+        FixPrompt = "AutoLight",       -- emergency-lights panel
+        PlaceDoorStopper = "AutoDoorstop",
+    }
+    task.spawn(function()
+        while alive do
+            local anyOn = false
+            for _, key in pairs(PROMPT_MAP) do if settings[key] then anyOn = true break end end
+            if anyOn then
+                local plane = Workspace:FindFirstChild("Plane")
+                local scope = plane or Workspace
+                local ok, descs = pcall(function() return scope:GetDescendants() end)
+                if ok then
+                    for _, inst in ipairs(descs) do
+                        if inst:IsA("ProximityPrompt") then
+                            local key = PROMPT_MAP[inst.Name]
+                            if key and settings[key] and inst.Enabled then
+                                firePrompt(inst)
+                            end
+                        end
+                    end
+                end
+            end
+            task.wait(0.8)
+        end
+    end)
+
+    local rep = ui.Section(list, "Auto-repair (hands-free)", 2, "RustyPlane.Repair", true)
+    ui.Toggle(rep, "Auto-fix fires", settings, "AutoFire", 1)
+    ui.Toggle(rep, "Auto-patch holes", settings, "AutoHole", 2)
+    ui.Toggle(rep, "Auto-fix windows", settings, "AutoWindow", 3)
+    ui.Toggle(rep, "Auto-fix navigation", settings, "AutoNav", 4)
     ui.Toggle(rep, "Auto-fix lights", settings, "AutoLight", 5)
-    ui.Label(rep, "Each waits for the server to raise that problem, then fires the game's own fix remote -- no minigame. Fires/holes/lights only fix ones assigned to you. Instant fixes can look obvious and draw a votekick on busy servers.", 6, {Faded = true, Height = 48})
+    ui.Toggle(rep, "Auto-place doorstop", settings, "AutoDoorstop", 6)
+    ui.Label(rep, "Completes each task by itself whenever it's active -- no minigame. It uses the game's own prompt+fix, so you still need the right tool in hand for tool tasks (tape for holes, propane for fire), same as playing; it just skips the minigame. Obvious on busy servers -> votekick risk.", 7, {Faded = true, Height = 56})
 
     -- ================= Instant fix =================
     local inst = ui.Section(list, "Instant fix", 3, "RustyPlane.Instant", true)
-    ui.Toggle(inst, "Instant fix EVERYTHING", settings, "InstantFix", 1)
-    ui.Label(inst, "One switch: resolves every repair above the moment its task reaches you, no matter which Auto toggles are off. The fastest, loudest option -- best for solo or private servers.", 2, {Faded = true, Height = 44})
+    ui.Toggle(inst, "Instant fix on interact (everything)", settings, "InstantFix", 1)
+    ui.Label(inst, "When on, the moment you open ANY repair (walk up + prompt) it finishes instantly, even with its Auto toggle off. The hands-free Auto toggles above do it without you walking over.", 2, {Faded = true, Height = 44})
 
-    -- ================= Systems: O2 + Temp =================
+    -- ================= Life support: O2 / Temp / Fuel =================
     local sys = ui.Section(list, "Life support", 4, "RustyPlane.Sys", true)
 
-    -- Auto pump O2: keep Air topped up whether or not the alarm fired.
     task.spawn(function()
         while alive do
             if settings.AutoO2 then
                 pcall(function()
-                    local values = Workspace:FindFirstChild("Values")
-                    local air = values and values:FindFirstChild("Air")
-                    local maxAir = values and values:FindFirstChild("MaxAir")
-                    local pump = values and values:FindFirstChild("RepumpAirEvent")
-                    if air and pump then
-                        local cap = (maxAir and maxAir.Value) or 50
-                        if air.Value < cap - 1 then
-                            pump:FireServer()
-                        end
-                    end
+                    local v = Workspace:FindFirstChild("Values")
+                    local air, maxAir, pump = v and v:FindFirstChild("Air"), v and v:FindFirstChild("MaxAir"), v and v:FindFirstChild("RepumpAirEvent")
+                    if air and pump and air.Value < ((maxAir and maxAir.Value) or 50) - 1 then pump:FireServer() end
                 end)
             end
             task.wait(0.4)
         end
     end)
-
-    -- Auto correct temp: nudge Temperature toward the target with a small deadband.
     task.spawn(function()
         while alive do
             if settings.AutoTemp then
                 pcall(function()
-                    local values = Workspace:FindFirstChild("Values")
-                    local temp = values and values:FindFirstChild("Temperature")
-                    local ac2 = R("ACTempChange")
+                    local v = Workspace:FindFirstChild("Values")
+                    local temp, ac2 = v and v:FindFirstChild("Temperature"), R("ACTempChange")
                     if temp and ac2 then
                         local target = tonumber(settings.TempTarget) or 22
-                        if temp.Value < target - 1 then
-                            ac2:FireServer(true)   -- warmer
-                        elseif temp.Value > target + 1 then
-                            ac2:FireServer(false)  -- cooler
-                        end
+                        if temp.Value < target - 1 then ac2:FireServer(true)
+                        elseif temp.Value > target + 1 then ac2:FireServer(false) end
                     end
                 end)
             end
             task.wait(0.5)
         end
     end)
+    task.spawn(function()
+        while alive do
+            if settings.AutoFuel then
+                pcall(function()
+                    local v = Workspace:FindFirstChild("Values")
+                    local fuel = v and v:FindFirstChild("Fuel")
+                    local plane = Workspace:FindFirstChild("Plane")
+                    if fuel and plane and fuel.Value < 90 then
+                        for _, inst in ipairs(plane:GetDescendants()) do
+                            if inst:IsA("ProximityPrompt") and inst.Name == "FuelUp" and inst.Enabled then
+                                firePrompt(inst)
+                            end
+                        end
+                    end
+                end)
+            end
+            task.wait(0.6)
+        end
+    end)
 
     ui.Toggle(sys, "Auto pump O2 (keep air full)", settings, "AutoO2", 1)
     ui.Toggle(sys, "Auto correct temperature", settings, "AutoTemp", 2)
     ui.Slider(sys, "Target temperature", settings, "TempTarget", 3, {Min = 10, Max = 30, Step = 1, Suffix = "C"})
-    ui.Label(sys, "Auto O2 tops the cabin air back up whenever it dips. Auto temp nudges the AC up/down to hold your target (default 22C). Both use the game's own buttons/remotes.", 4, {Faded = true, Height = 44})
+    ui.Toggle(sys, "Auto refuel (hold a jerry can)", settings, "AutoFuel", 4)
+    ui.Label(sys, "Auto O2 tops cabin air up as it dips. Auto temp holds your target via the AC. Auto refuel triggers the generator's fuel-up while fuel is low (needs a jerry can in hand, like normal).", 4, {Faded = true, Height = 44})
 
-    -- ================= Perks / early warnings =================
+    -- ================= Perks =================
     local perks = ui.Section(list, "Perks (early warnings)", 5, "RustyPlane.Perks", true)
-
     onClient(R("OrnithologistBirdEvent"), function()
-        if not settings.BirdWarn then return end
-        notify("Bird strike!", "Incoming bird strike -- brace / fix headlights.", 5)
+        if settings.BirdWarn then notify("Bird strike!", "Incoming bird strike -- brace.", 5) end
     end)
     onClient(R("MeteorologistEvent"), function(kind)
-        if not settings.WeatherWarn then return end
-        notify("Weather warning", tostring(kind) .. " incoming!", 5)
+        if settings.WeatherWarn then notify("Weather warning", tostring(kind) .. " incoming!", 5) end
     end)
-
     ui.Toggle(perks, "Early bird-strike warning", settings, "BirdWarn", 1)
     ui.Toggle(perks, "Early weather warning", settings, "WeatherWarn", 2)
-    ui.Label(perks, "The server sends these to everyone but the game only shows them to the Ornithologist / Meteorologist / ExperiencedPilot. These give you the same early heads-up on any class.", 3, {Faded = true, Height = 44})
+    ui.Label(perks, "The server sends these to everyone but only shows them to the Ornithologist / Meteorologist / ExperiencedPilot. You get the heads-up on any class.", 3, {Faded = true, Height = 40})
+
+    -- ================= Comfort (remove class downsides) =================
+    local comfort = ui.Section(list, "Comfort", 6, "RustyPlane.Comfort", true)
+    -- Tired Pilot "closes eyes" blackout is a full-screen BLACK frame in PlayerGui.Vignette faded in every
+    -- 10-30s. Keep that frame invisible so the blackout never shows (leaves the low-air vignette intact).
+    task.spawn(function()
+        while alive do
+            if settings.NoBlackout then
+                pcall(function()
+                    local vig = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("Vignette")
+                    local black = vig and vig:FindFirstChild("BLACK")
+                    if black then
+                        black.Visible = false
+                        if black:IsA("Frame") then black.BackgroundTransparency = 1 end
+                    end
+                end)
+            end
+            task.wait(0.2)
+        end
+    end)
+    ui.Toggle(comfort, "Remove Tired Pilot blackout", settings, "NoBlackout", 1)
+    ui.Label(comfort, "Stops the Tired Pilot 'closes eyes' full-screen blackout. Doesn't touch the low-oxygen vignette.", 2, {Faded = true, Height = 36})
 end
