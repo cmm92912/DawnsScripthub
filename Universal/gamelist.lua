@@ -156,4 +156,11 @@ return {
         PlaceIds = {99497171199324},
         GameIds = {8413523250}
     },
+    {
+        Id = "RustyPlane",
+        Name = "Rusty Plane GAEM",
+        Script = "Games/Rusty Plane/main.lua",
+        PlaceIds = {107641262558740},
+        GameIds = {7514151817}
+    },
 }
